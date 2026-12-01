@@ -183,6 +183,12 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 		DnsZone   bool   `json:"dnsZone,omitempty"`
 		DnsTunnel bool   `json:"dnsTunnel,omitempty"`
 		Degraded  string `json:"degraded,omitempty"`
+		// Bundle - группа состоит в наборе (вкладка «Интерфейсы», «Наборы»):
+		// интерфейс группы управляется набором, он раз в минуту переписывает
+		// выбор из редактора группы на своего участника; панель помечает,
+		// чтобы правки маршрута «в шестерёнке» не выглядели игнорируемыми
+		// (кейс владельца 01.12: менял основной/запасной у группы из набора tg)
+		Bundle string `json:"bundle,omitempty"`
 		// IfaceDead - интерфейса группы нет в системе (пул удалён, чужой
 		// туннель исчез, имя вписано руками мимо селекта): трафик группы
 		// молча уходит в никуда - панель помечает строку (аудит мёртвых
@@ -197,6 +203,12 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 	cascades := map[string]store.CascadeEntry{}
 	for _, c := range s.store.Cascades() {
 		cascades[c.Group] = c
+	}
+	bundles := map[string]string{}
+	for _, b := range s.store.Bundles() {
+		for _, id := range b.Groups {
+			bundles[id] = b.Name
+		}
 	}
 	degraded := s.store.DegradedGroups()
 	known := s.knownDevices()
@@ -214,6 +226,7 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 		if c, ok := cascades[g.ID]; ok {
 			gv.Cascade = &c
 		}
+		gv.Bundle = bundles[g.ID]
 		gv.DnsZone = strings.HasPrefix(g.Name, dnsZoneGroupPrefix)
 		gv.DnsTunnel = g.Name == "dns-tunnel"
 		if d, ok := degraded[g.ID]; ok {

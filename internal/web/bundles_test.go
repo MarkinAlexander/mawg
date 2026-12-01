@@ -250,3 +250,43 @@ func TestDeadRefFlags(t *testing.T) {
 		t.Fatal("живой пул помечен мёртвым fallback'ом")
 	}
 }
+
+// Группа из набора помечена в /mt/groups (bundle = имя набора): панель
+// бейджит карточку и залочивает маршрут в редакторе группы - выбор
+// интерфейса «в шестерёнке» набор перепишет в течение минуты (кейс
+// владельца 01.12: менял основной/запасной у группы из набора tg)
+func TestGroupInBundleMarked(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := fake.New()
+	fb.TunnelsOverride = []platform.SlotInfo{{Device: "tun9", LinkUp: true}}
+	f := &fakeMT{version: "0.8.2-rev23", groups: []magitrickle.Group{
+		{ID: "g1", Name: "telegram", Interface: "tun9"},
+		{ID: "g2", Name: "telega", Interface: "nwg7"},
+	}}
+	mt := httptest.NewServer(f.handler())
+	t.Cleanup(mt.Close)
+	e := rotator.New(st, fb, magitrickle.New("http://127.0.0.1:1"))
+	ts := httptest.NewServer(New(st, e, fb, magitrickle.New(mt.URL), "test", nil).Handler())
+	t.Cleanup(ts.Close)
+
+	if _, err := st.CreateBundle(store.Bundle{Name: "tg", Members: []string{"tun9"}, Groups: []string{"g1"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := httpGetJSON(t, ts.URL+"/api/v1/mt/groups")
+	glist, _ := got["groups"].([]any)
+	byID := map[string]map[string]any{}
+	for _, g := range glist {
+		m, _ := g.(map[string]any)
+		byID[m["id"].(string)] = m
+	}
+	if byID["g1"]["bundle"] != "tg" {
+		t.Fatalf("группа из набора не помечена: %v", byID["g1"])
+	}
+	if v, ok := byID["g2"]["bundle"]; ok && v != "" {
+		t.Fatalf("посторонняя группа помечена набором: %v", byID["g2"])
+	}
+}

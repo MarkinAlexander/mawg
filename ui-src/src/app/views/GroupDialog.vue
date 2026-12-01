@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { UiButton, UiColor, UiDialog, UiHelp, UiHint, UiInput, UiSelect, type UiSelectOption, UiSwitch } from '../../components/ui'
+import { useRouter } from 'vue-router'
+import { UiButton, UiColor, UiDialog, UiHelp, UiHint, UiIcon, UiInput, UiSelect, type UiSelectOption, UiSwitch } from '../../components/ui'
+import { dialogBackWaitClean } from '../../components/ui/dialogBack'
 import { useGroups } from '../../stores/groups'
 import { useToast } from '../../stores/toast'
 import type { GroupPolicy, GroupView } from '../../api/types'
@@ -21,6 +23,17 @@ const open = defineModel<boolean>('open', { default: false });
 
 const { state, updateGroup, setPolicy } = useGroups();
 const { push } = useToast();
+const router = useRouter();
+
+// якорь «к наборам» из предупреждения: диалог закрывается, «Интерфейсы»
+// скроллятся к карточке наборов (?bundles=1, глубокая ссылка как к пулу).
+// dialogBackWaitClean - как SearchDialog.go: закрывающийся диалог снимает
+// свою запись истории back()-ом, без ожидания он откатил бы router.push
+async function goBundles(): Promise<void> {
+  open.value = false;
+  await dialogBackWaitClean();
+  if (router) await router.push({ path: '/next/interfaces', query: { bundles: '1' } });
+}
 
 const name = ref('');
 const color = ref('#4a9eff');
@@ -33,6 +46,9 @@ const srcRouter = ref(false);
 const busy = ref(false);
 
 const isCascade = computed(() => !!props.group?.cascade);
+// группа в наборе: набор владеет интерфейсом (и смыслом запасного канала) -
+// правки маршрута здесь он перезапишет в течение минуты
+const inBundle = computed(() => !!props.group?.bundle);
 const isBlock = computed(() => iface.value === 'blackhole');
 const srcSupported = computed(() => state.sourcesCapable);
 const srcHints = computed(() => srcModeHints(state.localOnlyCapable));
@@ -129,11 +145,27 @@ async function save(): Promise<void> {
       label="Цвет"
       tooltip="цвет группы"
     />
+    <div
+      v-if="inBundle"
+      class="bundlenote"
+    >
+      <span class="bicon"><UiIcon name="warn" /></span>
+      <span class="btext">
+        Маршрут группы управляется набором «{{ props.group?.bundle }}»: набор держит группу на первом здоровом участнике и раз в минуту перезапишет выбор, сделанный здесь. Чтобы настроить маршрут в этом диалоге - уберите группу из набора.
+        <a
+          role="button"
+          tabindex="0"
+          class="blink"
+          @click="goBundles"
+          @keydown.enter="goBundles"
+        >Открыть наборы →</a>
+      </span>
+    </div>
     <UiSelect
       v-model="iface"
       :options="ifaceOptions"
       label="Интерфейс"
-      :disabled="isCascade"
+      :disabled="isCascade || inBundle"
       :tooltip="isCascade ? 'интерфейс каскадной группы задается при создании каскада' : ''"
     />
 
@@ -173,14 +205,20 @@ async function save(): Promise<void> {
         :options="POLICY_OPTIONS"
         label="Если основной интерфейс недоступен"
         :hint="POLICY_HINTS[onDead] || ''"
+        :disabled="inBundle"
       />
       <template v-if="onDead === 'iface'">
         <UiSelect
           v-model="policyIface"
           :options="policyIfaceOptions"
           label="Запасной интерфейс"
+          :disabled="inBundle"
         />
       </template>
+      <UiHint
+        v-if="inBundle"
+        text="Отказ канала здесь тоже идёт по набору (следующий участник и возврат). Настройка заработает, только если убрать группу из набора."
+      />
     </template>
     <UiHint
       v-else
@@ -201,3 +239,31 @@ async function save(): Promise<void> {
   </UiDialog>
 </template>
 
+
+<style scoped>
+/* предупреждение о наборе - над полем «Интерфейс», с треугольником:
+   владелец правит маршрут «в шестерёнке» не замечая, что группа в наборе */
+.bundlenote {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.bicon {
+  display: inline-flex;
+  flex: none;
+  margin-top: 1px;
+}
+.blink {
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  white-space: nowrap;
+}
+</style>

@@ -78,6 +78,27 @@ beforeEach(() => {
 });
 
 describe('PoolNodesSection - стрелки порядка видимы всегда (118 TASK 0)', () => {
+  it('свёрнутая строка: активный узел с замером виден БЕЗ раскрытия - отдельной строкой над «Узлы», не в заголовке (слово владельца 01.12: на телефоне длинное имя растягивало строку)', async () => {
+    const stub = engineStub(payloadUrltest);
+    vi.stubGlobal('fetch', stub.f);
+    const w = mount(PoolNodesSection, { props: { pool: { ...enginePool } } });
+    // details закрыт - движок грузится сам по монтированию
+    expect((w.find('details').element as HTMLDetailsElement).open).toBe(false);
+    await vi.waitFor(() => {
+      const row = w.find('.kv');
+      expect(row.text()).toContain('узел');
+      expect(row.text()).toContain('n2');
+      expect(row.text()).toContain('120 мс');
+    });
+    // заголовок списка - только счётчик, строка узла выше него
+    const summaryText = w.find('summary').text();
+    expect(summaryText).toContain('Узлы (3)');
+    expect(summaryText).not.toContain('активен');
+    expect(w.element.firstElementChild?.classList.contains('kv')).toBe(true);
+    expect(w.find('.kv').element.nextElementSibling?.tagName).toBe('DETAILS');
+    w.unmount();
+  });
+
   it('urltest (дефолт): стрелки в строках узлов, клик шлёт PUT /node-order', async () => {
     const { w, f, puts } = await openSection();
     // раньше: template v-if="engMode !== 'urltest'" - стрелок не было вовсе

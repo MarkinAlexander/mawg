@@ -383,4 +383,18 @@ describe('InterfacesView - deep-link ?pool= (97-док)', () => {
     w.unmount();
     host.remove();
   });
+
+  it('?bundles=1: скролл к карточке наборов (ссылка «Открыть наборы» из редактора группы), запрос чистится', async () => {
+    const scroll = vi.fn();
+    (Element.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scroll;
+    const { w, router } = await makeView();
+    document.body.appendChild(w.element);
+    expect(w.find('#card-bundles').exists()).toBe(true);
+    await router.push({ path: '/next/interfaces', query: { bundles: '1' } });
+    await vi.waitFor(() => expect(router.currentRoute.value.query.bundles).toBeUndefined());
+    expect(scroll).toHaveBeenCalled();
+    const host = w.element;
+    w.unmount();
+    host.remove();
+  });
 });

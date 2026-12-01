@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, ref } from 'vue'
 import { mount } from '@vue/test-utils'
+import { createRouter, createWebHashHistory } from 'vue-router'
 import GroupDialog from './GroupDialog.vue'
 import { UiColor } from '../../components/ui'
 import { useGroups } from '../../stores/groups'
@@ -22,12 +23,14 @@ async function makeDlg(group: GroupView | null, ifaces: { device: string; title?
   st.ifaces = ifaces;
   st.sourcesCapable = capable;
   const openRef = ref(false);
+  // роутер - для ссылки «Открыть наборы» из предупреждения о наборе
+  const router = createRouter({ history: createWebHashHistory(), routes: [{ path: '/next/:id', component: { template: '<div />' } }] });
   const w = mount(defineComponent(() => () => [
     h(GroupDialog, { group, open: openRef.value, 'onUpdate:open': (v: boolean) => { openRef.value = v; } }),
-  ]));
+  ]), { global: { plugins: [router] } });
   openRef.value = true;
   await nextTick();
-  return { w, f };
+  return { w, f, router, openRef };
 }
 
 const dlgOf = (w: ReturnType<typeof mount>) => w.find('dialog');
@@ -72,6 +75,31 @@ describe('GroupDialog', () => {
     expect(ifaceBtn.attributes('disabled')).toBeDefined(); // залочен у каскада
     expect(dlg.findAll('.psel-btn').length).toBe(2); // интерфейс + политика, sources скрыты
     expect(dlg.html()).toContain('задается при создании каскада'); // tooltip в title подписи
+    w.unmount();
+  });
+
+  it('группа в наборе: интерфейс и политика залочены, предупреждение с треугольником над «Интерфейс» и ссылкой к наборам', async () => {
+    const { w, router, openRef } = await makeDlg({ ...GRP, bundle: 'tg' });
+    const dlg = dlgOf(w);
+    const selBtns = dlg.findAll('.psel-btn');
+    // интерфейс + кто ходит + политика - все на месте, но маршрут не редактируется
+    expect(selBtns.length).toBe(3);
+    expect(selBtns[0].attributes('disabled')).toBeDefined(); // интерфейс залочен
+    expect(selBtns[2].attributes('disabled')).toBeDefined(); // политика залочена
+    // предупреждение - НАД селектом интерфейса, с треугольником и якорем
+    const note = dlg.find('.bundlenote');
+    expect(note.exists()).toBe(true);
+    expect(note.text()).toContain('управляется набором «tg»');
+    expect(note.text()).toContain('уберите группу из набора');
+    expect(note.find('.bicon').exists()).toBe(true); // треугольник
+    expect(note.text()).toContain('Открыть наборы');
+    expect(note.element.compareDocumentPosition(selBtns[0].element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(dlg.text()).toContain('Отказ канала здесь тоже идёт по набору');
+    // клик по ссылке: модалка закрывается, роут уходит к наборам «Интерфейсов»
+    await note.find('a').trigger('click');
+    expect(openRef.value).toBe(false);
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/next/interfaces'));
+    expect(router.currentRoute.value.query.bundles).toBe('1');
     w.unmount();
   });
 

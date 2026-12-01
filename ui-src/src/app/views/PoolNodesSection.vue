@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { UiBadge, UiBusyOverlay, UiButton, UiHelp, UiHint, UiInput, UiSelect, UiSwitch, type UiSelectOption } from '../../components/ui'
 import { usePoolActions } from '../../stores/pools'
 import { useToast } from '../../stores/toast'
@@ -53,6 +53,15 @@ async function loadEngine(): Promise<void> {
 }
 watch(open, (v) => {
   if (v) void loadEngine();
+});
+// состояние грузим и БЕЗ раскрытия - активный узел с его замером виден
+// в свёрнутой строке (просьба пользователей 01.12: в длинных подписках
+// листать список ради одного имени неудобно)
+onMounted(() => { void loadEngine(); });
+const activeNode = computed(() => {
+  const st = engineState.value;
+  if (!st || !st.now) return null;
+  return st.nodes.find((n) => !n.off && n.tag === st.now) || null;
 });
 const engMode = computed(() =>
   engineState.value?.groupMode || props.pool.settings.groupMode || engineState.value?.mode || 'urltest');
@@ -151,152 +160,169 @@ const modeOptions = groupModeDrawerOptions as UiSelectOption[];
 </script>
 
 <template>
-  <details
-    class="cfg"
-    :open="open"
-    @toggle="open = ($event.target as HTMLDetailsElement).open"
-  >
-    <summary title="узлы подписки в группе движка; режим группы и порядок узлов - прямо здесь">
-      Узлы ({{ engineState ? engineState.nodes.length : '…' }})<UiHelp :text="G.urltest" />
-    </summary>
-    <UiHint text="Пинг - замер движка до цели пробы, не пинг самого сервера." />
-    <UiHint
-      v-if="engineErr"
-      :text="'ошибка: ' + engineErr"
-    />
-    <UiBusyOverlay
-      :show="!!busy"
-      :text="busyText"
-    />
-    <div class="moderow">
-      <UiSelect
-        v-model="modeSel"
-        :options="modeOptions"
-        bare
-        tooltip="режим группы: как движок выбирает рабочий узел"
-        :busy="!!busy"
-      />
-      <template v-if="engMode === 'rotate'">
-        <UiInput
-          v-model="rotateSecDraft"
-          type="number"
-          :step="10"
-          bare
-          tooltip="интервал ротации, секунд (10-86400)"
-          :disabled="!!busy"
-          class="rotsec"
-          @keydown.enter="applyRotateSec"
-        >
-          <template #action>
-            <UiButton
-              variant="icon"
-              tooltip="применить интервал ротации"
-              :busy="busy === `${pool.name}:rotatesec`"
-              :disabled="!!busy"
-              @click="applyRotateSec"
-            >
-              ✓
-            </UiButton>
-          </template>
-        </UiInput>
-        <span class="rotlbl">сек</span>
-      </template>
-    </div>
-    <UiHint :text="modeHint" />
+  <div class="nodeswrap">
+    <!-- активный узел ОТДЕЛЬНОЙ строкой над «Узлы (…)», не в заголовке:
+         длинные имена подписок на телефоне растягивали строку списка
+         (слово владельца 01.12). Вид - как строки «проверка/ротаций»
+         карточки: жирная метка + значение -->
     <div
-      v-if="engineState"
-      class="cfglist"
+      v-if="activeNode"
+      class="kv"
     >
+      <b>узел<UiHelp text="узел подписки, на который группа движка направляет трафик пула сейчас; замер - последняя задержка из движка (до цели пробы). Управление - в «Узлах» ниже" /></b><span>
+        <span class="aname">{{ activeNode.name || activeNode.tag }}</span> · <span
+          class="adelay"
+          :class="{ okc: activeNode.delay > 0 }"
+        >{{ activeNode.delay > 0 ? activeNode.delay + ' мс' : 'замера нет' }}</span>
+      </span>
+    </div>
+    <details
+      class="cfg"
+      :open="open"
+      @toggle="open = ($event.target as HTMLDetailsElement).open"
+    >
+      <summary title="узлы подписки в группе движка; режим группы и порядок узлов - прямо здесь">
+        Узлы ({{ engineState ? engineState.nodes.length : '…' }})<UiHelp :text="G.urltest" />
+      </summary>
+      <UiHint text="Пинг - замер движка до цели пробы, не пинг самого сервера." />
+      <UiHint
+        v-if="engineErr"
+        :text="'ошибка: ' + engineErr"
+      />
+      <UiBusyOverlay
+        :show="!!busy"
+        :text="busyText"
+      />
+      <div class="moderow">
+        <UiSelect
+          v-model="modeSel"
+          :options="modeOptions"
+          bare
+          tooltip="режим группы: как движок выбирает рабочий узел"
+          :busy="!!busy"
+        />
+        <template v-if="engMode === 'rotate'">
+          <UiInput
+            v-model="rotateSecDraft"
+            type="number"
+            :step="10"
+            bare
+            tooltip="интервал ротации, секунд (10-86400)"
+            :disabled="!!busy"
+            class="rotsec"
+            @keydown.enter="applyRotateSec"
+          >
+            <template #action>
+              <UiButton
+                variant="icon"
+                tooltip="применить интервал ротации"
+                :busy="busy === `${pool.name}:rotatesec`"
+                :disabled="!!busy"
+                @click="applyRotateSec"
+              >
+                ✓
+              </UiButton>
+            </template>
+          </UiInput>
+          <span class="rotlbl">сек</span>
+        </template>
+      </div>
+      <UiHint :text="modeHint" />
       <div
-        v-for="(n, idx) in engineState.nodes"
-        :key="n.tag"
-        class="cfgrow"
-        :class="{ active: !n.off && engineState.now === n.tag, dimmed: n.off }"
+        v-if="engineState"
+        class="cfglist"
       >
-        <span class="cfgmain">
-          <span class="cfgname">{{ n.tag }}</span>
-          <UiBadge
-            v-if="n.type"
-            :text="n.type + (n.transport ? '/' + n.transport : '')"
-            variant="muted"
-            tooltip="протокол узла и его транспорт"
-          />
-          <UiBadge
-            v-if="n.off"
-            text="исключён"
-            variant="warn"
-            tooltip="узел не попадает в конфиг движка; вернуть - тумблером справа"
-          />
-          <UiBadge
-            v-if="!n.off && engineState.now === n.tag"
-            text="активен"
-            variant="ok"
-          />
-          <UiBadge
-            v-if="!n.off"
-            :text="n.delay > 0 ? `${n.delay} мс` : '—'"
-            :variant="n.delay > 0 ? 'ok' : 'muted'"
-            :tooltip="n.delay > 0 ? 'последний замер движка' : 'не измерен или не отвечает'"
-          />
-        </span>
-        <span class="cfgctl">
-          <!-- порядок стрелками виден ВСЕГДА (118 TASK 0): в urltest он
+        <div
+          v-for="(n, idx) in engineState.nodes"
+          :key="n.tag"
+          class="cfgrow"
+          :class="{ active: !n.off && engineState.now === n.tag, dimmed: n.off }"
+        >
+          <span class="cfgmain">
+            <span class="cfgname">{{ n.tag }}</span>
+            <UiBadge
+              v-if="n.type"
+              :text="n.type + (n.transport ? '/' + n.transport : '')"
+              variant="muted"
+              tooltip="протокол узла и его транспорт"
+            />
+            <UiBadge
+              v-if="n.off"
+              text="исключён"
+              variant="warn"
+              tooltip="узел не попадает в конфиг движка; вернуть - тумблером справа"
+            />
+            <UiBadge
+              v-if="!n.off && engineState.now === n.tag"
+              text="активен"
+              variant="ok"
+            />
+            <UiBadge
+              v-if="!n.off"
+              :text="n.delay > 0 ? `${n.delay} мс` : '—'"
+              :variant="n.delay > 0 ? 'ok' : 'muted'"
+              :tooltip="n.delay > 0 ? 'последний замер движка' : 'не измерен или не отвечает'"
+            />
+          </span>
+          <span class="cfgctl">
+            <!-- порядок стрелками виден ВСЕГДА (118 TASK 0): в urltest он
                сохраняется про запас (переживает подписки) и станет решающим
                при смене режима; управляют им по порядку/ручной/ротация -->
-          <template v-if="!n.off">
+            <template v-if="!n.off">
+              <UiButton
+                variant="icon"
+                tooltip="поднять в порядке"
+                :disabled="!!busy || idx === 0"
+                :busy="busy === `${pool.name}:nodeorder`"
+                @click="moveNode(idx, -1)"
+              >
+                ↑
+              </UiButton>
+              <UiButton
+                variant="icon"
+                tooltip="опустить в порядке"
+                :disabled="!!busy || idx === (engineState?.nodes.length ?? 0) - 1"
+                :busy="busy === `${pool.name}:nodeorder`"
+                @click="moveNode(idx, 1)"
+              >
+                ↓
+              </UiButton>
+            </template>
             <UiButton
+              v-if="engMode === 'selector' && !n.off"
               variant="icon"
-              tooltip="поднять в порядке"
-              :disabled="!!busy || idx === 0"
-              :busy="busy === `${pool.name}:nodeorder`"
-              @click="moveNode(idx, -1)"
+              tooltip="выбрать этот узел (selector - ручной режим)"
+              :disabled="engineState.now === n.tag"
+              :busy="busy === `${pool.name}:selnode`"
+              @click="pickNode(n.tag)"
             >
-              ↑
+              ⚡
             </UiButton>
-            <UiButton
-              variant="icon"
-              tooltip="опустить в порядке"
-              :disabled="!!busy || idx === (engineState?.nodes.length ?? 0) - 1"
-              :busy="busy === `${pool.name}:nodeorder`"
-              @click="moveNode(idx, 1)"
-            >
-              ↓
-            </UiButton>
-          </template>
-          <UiButton
-            v-if="engMode === 'selector' && !n.off"
-            variant="icon"
-            tooltip="выбрать этот узел (selector - ручной режим)"
-            :disabled="engineState.now === n.tag"
-            :busy="busy === `${pool.name}:selnode`"
-            @click="pickNode(n.tag)"
-          >
-            ⚡
-          </UiButton>
-          <UiSwitch
-            :model-value="!n.off"
-            tooltip="участвует в пуле (выключенный узел не попадает в конфиг движка)"
-            :disabled="!!busy"
-            @update:model-value="(v: boolean) => toggleNode(n.tag, !v)"
-          />
-        </span>
+            <UiSwitch
+              :model-value="!n.off"
+              tooltip="участвует в пуле (выключенный узел не попадает в конфиг движка)"
+              :disabled="!!busy"
+              @update:model-value="(v: boolean) => toggleNode(n.tag, !v)"
+            />
+          </span>
+        </div>
       </div>
-    </div>
-    <div
-      v-if="engineState"
-      class="btnrow"
-    >
-      <UiButton
-        :busy="busy === `${pool.name}:retest`"
-        @click="retestNodes"
+      <div
+        v-if="engineState"
+        class="btnrow"
       >
-        Перемерить пинги
-      </UiButton>
-    </div>
-    <!-- порядок переживает обновление подписок (13.11): знакомые узлы на
+        <UiButton
+          :busy="busy === `${pool.name}:retest`"
+          @click="retestNodes"
+        >
+          Перемерить пинги
+        </UiButton>
+      </div>
+      <!-- порядок переживает обновление подписок (13.11): знакомые узлы на
          местах, новые добавляются в конец -->
-    <UiHint text="Порядок стрелками сохраняется и переживает обновление подписок: новые узлы добавляются в конец. Он управляет работой в режимах «по порядку», «ручной выбор» и «ротация»." />
-  </details>
+      <UiHint text="Порядок стрелками сохраняется и переживает обновление подписок: новые узлы добавляются в конец. Он управляет работой в режимах «по порядку», «ручной выбор» и «ротация»." />
+    </details>
+  </div>
 </template>
 
 <style scoped>
@@ -308,6 +334,29 @@ const modeOptions = groupModeDrawerOptions as UiSelectOption[];
   cursor: pointer;
   font-size: 13px;
   font-weight: 600;
+}
+/* строка активного узла - та же раскладка, что у «проверка/ротаций»
+   карточки пула (там .kv в скоупе PoolCard, здесь своя копия) */
+.kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  font-size: 13px;
+  margin: 8px 0 0;
+}
+.kv b {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.aname {
+  word-break: break-all;
+}
+.adelay {
+  color: var(--dim);
+}
+.adelay.okc {
+  color: var(--ok);
 }
 .moderow {
   display: flex;

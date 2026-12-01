@@ -64,19 +64,29 @@ onBeforeUnmount(() => {
 
 // deep-link (97-док): /next/interfaces?pool=<имя> - скролл к карточке
 // своего пула (клик по бейджу «устройство целиком» в списке групп);
-// запрос чистится сразу - F5 не переоткроет. Ждём /status с пулами;
-// instant-скролл (smooth в webview IAB ноопит).
+// ?bundles=1 - к карточке наборов (ссылка «Открыть наборы» из
+// предупреждения в редакторе группы). Запрос чистится сразу - F5 не
+// переоткроет. Ждём /status с пулами; instant-скролл (smooth в webview
+// IAB ноопит).
 const route = useRoute();
 const router = useRouter();
 function openFromLink(): void {
   const pool = route.query.pool;
-  if (typeof pool !== 'string' || !pool) return;
-  if (!(pools.value || []).some((p) => p.name === pool)) return;
-  void router.replace({ query: { ...route.query, pool: undefined } });
-  const el = document.getElementById('card-pool-' + pool);
-  if (el) el.scrollIntoView({ behavior: 'instant', block: 'start' });
+  if (typeof pool === 'string' && pool) {
+    if ((pools.value || []).some((p) => p.name === pool)) {
+      void router.replace({ query: { ...route.query, pool: undefined } });
+      const el = document.getElementById('card-pool-' + pool);
+      if (el) el.scrollIntoView({ behavior: 'instant', block: 'start' });
+    }
+    return;
+  }
+  if (route.query.bundles === '1') {
+    void router.replace({ query: { ...route.query, bundles: undefined } });
+    const el = document.getElementById('card-bundles');
+    if (el) el.scrollIntoView({ behavior: 'instant', block: 'start' });
+  }
 }
-watch([() => route.query.pool, pools], () => openFromLink(), { flush: 'post' });
+watch([() => route.query.pool, () => route.query.bundles, pools], () => openFromLink(), { flush: 'post' });
 
 async function delBundle(b: BundleView): Promise<void> {
   const ok = await confirm({

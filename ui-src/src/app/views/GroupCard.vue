@@ -70,6 +70,12 @@ const {
         variant="muted"
         :tooltip="G.cascade"
       />
+      <UiBadge
+        v-if="g.bundle"
+        :text="`набор: ${g.bundle}`"
+        variant="warn"
+        :tooltip="`интерфейс группы управляется набором «${g.bundle}» (вкладка «Интерфейсы», «Наборы»): выбор в настройках группы набор перезапишет в течение минуты`"
+      />
       <button
         v-if="isDeviceGroup(g) && devPoolOf(g)"
         type="button"
@@ -106,8 +112,17 @@ const {
         variant="err"
         :tooltip="G.blackhole"
       />
+      <!-- в наборе настроенный запасной не действует - отказ обрабатывает
+           сам набор (участники и возврат); серый вместо жёлтого, жёлтый
+           читался как работающая политика (слово владельца 01.12) -->
       <UiBadge
-        v-if="g.policy && g.policy.onDead"
+        v-if="g.bundle && g.policy && g.policy.onDead"
+        text="если канал пропал: по набору"
+        variant="muted"
+        tooltip="пока группа в наборе, отказ канала обрабатывает набор: переход на следующего участника и возврат обратно. Настроенный здесь запасной путь заработает, только если убрать группу из набора"
+      />
+      <UiBadge
+        v-else-if="g.policy && g.policy.onDead"
         :text="`если канал пропал: ${POLICY_SHORT[g.policy.onDead] || g.policy.onDead}`"
         variant="warn"
         :tooltip="G.hysteresis"

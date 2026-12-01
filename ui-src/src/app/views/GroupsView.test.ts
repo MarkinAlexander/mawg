@@ -14,6 +14,7 @@ function groupsFixture(): GroupView[] {
   return [
     {
       id: 'g1', name: 'telegram', color: '#2AABEE', interface: 'nwg0', enable: true, interfaceTitle: 'пул proton',
+      bundle: 'tg',
       policy: { onDead: 'direct', sourcesMode: 'list', sources: ['192.168.1.50'], sourcesRouter: true },
       rules: [
         { id: 'r1', type: 'domain', rule: 't.me', enable: true },
@@ -203,10 +204,12 @@ describe('GroupsView - список групп', () => {
 
     const g1 = block(w, 'g1');
     expect(g1.text()).toContain('telegram');
-    expect(g1.text()).toContain('если канал пропал: напрямую');
+    expect(g1.text()).toContain('если канал пропал: по набору'); // в наборе политика не действует - серый бейдж вместо жёлтого
+    expect(g1.find('.uibadge.v-warn').text()).toContain('набор: tg'); // сам бейдж набора - жёлтый
     expect(g1.text()).toContain('источники: IP-список (1) + роутер');
     expect(g1.text()).toContain('nwg0');
     expect(g1.text()).toContain('пул proton');
+    expect(g1.text()).toContain('набор: tg'); // группа в наборе - бейдж на карточке
     expect(g1.text()).toContain('правил: 2');
     expect(g1.find('.warnb').exists()).toBe(true); // дубль t.me в другой группе
     expect(g1.attributes('style')).toContain('--gcol');
