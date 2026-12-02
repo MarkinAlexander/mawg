@@ -1,9 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,8 +50,13 @@ func (s *Store) LogEvent(pool, kind, message string) {
 // истории, старшая теряется).
 func (s *Store) appendEventLocked(ev Event) {
 	path := s.eventsTmpPath()
+	// ротация - в .old РЯДОМ, в том же tmpfs: прежняя цель
+	// base/events.json.old жила на другом устройстве, rename падал
+	// EXDEV (на ПК том один - тесты зелёные), журнал рос вечно -
+	// 18МБ RAM на прод-Кинетике (02.12); флешку журнал не трогает
+	// (слово владельца 2026-10-17)
 	if st, err := os.Stat(path); err == nil && st.Size() >= eventsMaxBytes {
-		os.Rename(path, s.eventsOldPath())
+		_ = os.Rename(path, path+".old")
 	}
 	line, err := json.Marshal(ev)
 	if err != nil {
@@ -63,9 +70,62 @@ func (s *Store) appendEventLocked(ev Event) {
 	f.Write(append(line, '\n'))
 }
 
+// readTailBytes - последние максимум limit байт файла, выровненные до
+// границы строки: хвост начинается с целой JSONL-записи.
+func readTailBytes(path string, limit int64) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	skip := st.Size() - limit
+	if skip < 0 {
+		skip = 0
+	}
+	if _, err := f.Seek(skip, io.SeekStart); err != nil {
+		return nil
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil
+	}
+	if skip == 0 {
+		return data
+	}
+	if i := bytes.IndexByte(data, '\n'); i >= 0 && i < len(data)-1 {
+		return data[i+1:]
+	}
+	return nil // обрезка попала в единственную строку - целого хвоста нет
+}
+
+// healJournal - самопочинка раздутого журнала при старте (баг ротации
+// 02.12: rename через устройства молча падал EXDEV, файл в tmpfs рос
+// вечно - 18МБ RAM на прод-Кинетике): файл больше потолка обрезается
+// до хвоста - память возвращается сразу, панель теряет только старьё
+// за пределами двух поколений журнала.
+func (s *Store) healJournal(path string) {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() < eventsMaxBytes {
+		return
+	}
+	tmp := path + ".trim"
+	if err := os.WriteFile(tmp, readTailBytes(path, eventsMaxBytes), 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
 func (s *Store) loadEvents() {
 	var evs []Event
 	var legacyRead []string
+	// до чтения - самопочинка раздутых файлов (баг ротации EXDEV):
+	// и текущий, и .old могли вырасти до мегабайт на старых версиях
+	s.healJournal(s.eventsTmpPath())
+	s.healJournal(s.eventsTmpPath() + ".old")
 	// журнал до уникальных имён (фиксированный путь) - хвост подхватить
 	// один раз и снять, чтобы не висел мёртвым грузом
 	legacyTmp := filepath.Join(os.TempDir(), "mawg-events.jsonl")

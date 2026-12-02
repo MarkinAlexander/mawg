@@ -364,7 +364,10 @@ func (m *Manager) mtcBackend() bool {
 // группой, ведущей в этот же туннель (антицикл). Правила живут внутри
 // цепочки MT_<id> - точечно для этой группы, чужие группы не трогаем.
 // MT перетирает цепочку при каждом refresh своих правил - SyncHooks
-// восстанавливает исключения каждый цикл.
+// восстанавливает исключения каждый цикл: это рутина, в журнал не
+// пишем (5 событий в минуту вытесняли из 500-штучного журнала всё
+// остальное и раздули tmpfs-файл - 18МБ на прод-Кинетике, 02.12);
+// пишем только отказы.
 func (m *Manager) syncHookExclusions(entry store.CascadeEntry) {
 	ips := m.viaEndpointIPs(entry.Via)
 	if len(ips) == 0 {
@@ -375,8 +378,8 @@ func (m *Manager) syncHookExclusions(entry store.CascadeEntry) {
 		if _, err := m.ipt("-t", "mangle", "-C", chain, "-d", ip, "-j", "RETURN"); err == nil {
 			continue
 		}
-		if _, err := m.ipt("-t", "mangle", "-I", chain, "1", "-d", ip, "-j", "RETURN"); err == nil {
-			m.log("cascade", "hook", "RETURN-исключение эндпоинта "+ip+" в "+chain)
+		if _, err := m.ipt("-t", "mangle", "-I", chain, "1", "-d", ip, "-j", "RETURN"); err != nil {
+			m.log("cascade", "hook", "не поставил RETURN-исключение "+ip+" в "+chain+": "+err.Error())
 		}
 	}
 }
