@@ -15,9 +15,13 @@ const GRP: GroupView = {
 };
 
 // open=false при монтировании, потом взводим - как реальное открытие
-// (watch(open) заполняет форму)
-async function makeDlg(group: GroupView | null, ifaces: { device: string; title?: string }[] = [{ device: 'nwg0', title: 'пул proton' }], capable = true) {
-  const f = vi.fn(async (_url: string, _init?: { method?: string; body?: string }) => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+// (watch(open) заполняет форму); routes - заглушки ответов по пути
+async function makeDlg(group: GroupView | null, ifaces: { device: string; title?: string }[] = [{ device: 'nwg0', title: 'пул proton' }], capable = true, routes: Record<string, unknown> = {}) {
+  const f = vi.fn(async (url: string, _init?: { method?: string; body?: string }) => {
+    const key = url.replace('/api/v1', '');
+    const body = routes[key] !== undefined ? routes[key] : { ok: true };
+    return new Response(JSON.stringify(body), { status: 200 });
+  });
   vi.stubGlobal('fetch', f);
   const st = useGroups().state;
   st.ifaces = ifaces;
@@ -194,6 +198,55 @@ describe('GroupDialog', () => {
       expect(JSON.parse(put![1]!.body as string)).toEqual({
         onDead: 'direct', iface: 'nwg9', sourcesMode: 'all', sources: [], sourcesRouter: false,
       });
+    });
+    w.unmount();
+  });
+
+  it('локальные сети: галочка сегмента добавляет подсеть в список и в PUT', async () => {
+    const { w, f } = await makeDlg(GRP, undefined, true, {
+      '/lan/segments': {
+        segments: [
+          { cidr: '192.168.1.0/24', iface: 'br0', title: 'Домашняя сеть' },
+          { cidr: '10.1.30.0/24', iface: 'Bridge1', title: 'Гостевая сеть' },
+        ],
+        routerAddrs: ['192.168.1.1', '10.1.30.1'],
+      },
+    });
+    const dlg = dlgOf(w);
+    // сегменты приходят асинхронным refresh'ем при открытии
+    await vi.waitFor(() => expect(dlg.text()).toContain('Локальные сети роутера'));
+    const seg = dlg.findAll('input[type=checkbox]');
+    expect(seg.length).toBe(3); // 2 сегмента + галка роутера
+    // подпись с титулом сегмента
+    expect(dlg.text()).toContain('Гостевая сеть - 10.1.30.0/24');
+    await seg[1].setValue(true);
+    await nextTick();
+    const ipInput = dlg.findAll('input').find((i) => i.attributes('placeholder')?.includes('192.168.1.50'))!;
+    expect((ipInput.element as HTMLInputElement).value).toBe('192.168.1.50, 10.1.30.0/24');
+    await btnIn(dlg, 'Сохранить')[0].trigger('click');
+    await vi.waitFor(() => {
+      const put = f.mock.calls.find((c) => (c[0] as string).endsWith('/mt/groups/g1/policy'));
+      expect(JSON.parse(put![1]!.body as string).sources).toEqual(['192.168.1.50', '10.1.30.0/24']);
+    });
+    w.unmount();
+  });
+
+  it('подсеть с адресом роутера: галка «Включая роутер» погашена и задизейблена', async () => {
+    const { w, f } = await makeDlg(
+      { ...GRP, policy: { onDead: 'direct', iface: 'nwg9', sourcesMode: 'list', sources: ['10.1.30.0/24'], sourcesRouter: true } },
+      undefined, true,
+      { '/lan/segments': { segments: [{ cidr: '10.1.30.0/24', title: 'Гостевая сеть' }], routerAddrs: ['10.1.30.1'] } },
+    );
+    const dlg = dlgOf(w);
+    await nextTick(); // вотч гашения после первого расчёта
+    const boxes = dlg.findAll('input[type=checkbox]');
+    expect((boxes[boxes.length - 1].element as HTMLInputElement).checked).toBe(false);
+    const ipInput = dlg.findAll('input').find((i) => i.attributes('placeholder')?.includes('192.168.1.50'))!;
+    await ipInput.setValue('10.1.30.0/24');
+    await btnIn(dlg, 'Сохранить')[0].trigger('click');
+    await vi.waitFor(() => {
+      const put = f.mock.calls.find((c) => (c[0] as string).endsWith('/mt/groups/g1/policy'));
+      expect(JSON.parse(put![1]!.body as string).sourcesRouter).toBe(false);
     });
     w.unmount();
   });

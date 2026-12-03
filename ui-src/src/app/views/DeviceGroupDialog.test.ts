@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import DeviceGroupDialog from './DeviceGroupDialog.vue'
 import { useConfirm } from '../../stores/confirm'
 import { useGroups } from '../../stores/groups'
+import { useLan } from '../../stores/lan'
 import { useStatus } from '../../stores/status'
 import { useToast } from '../../stores/toast'
 import type { PoolView, Status } from '../../api/types'
@@ -50,6 +51,9 @@ beforeEach(() => {
   useGroups().state.groups = []
   useGroups().state.bindings = []
   useGroups().state.bindingsLoaded = false
+  useLan().state.loaded = false
+  useLan().state.segments = []
+  useLan().state.routerAddrs = []
   useToast().toasts.list.splice(0)
 })
 
@@ -208,4 +212,39 @@ describe('DeviceGroupDialog: существующие привязки', () => {
     expect(dlg.text()).toContain('IP-адреса устройств');
     dlg.unmount();
   });
+})
+
+describe('DeviceGroupDialog: сегменты локалки', () => {
+  it('галочка сегмента добавляет подсеть в textarea и в POST', async () => {
+    const { dlg, f } = await makeDialog({
+      '/mt/groups': { available: true, groups: [] },
+      '/lan/segments': {
+        segments: [
+          { cidr: '192.168.1.0/24', iface: 'br-lan', title: 'Домашняя сеть' },
+          { cidr: '10.1.30.0/24', iface: 'br-guest', title: 'Гостевая сеть' },
+        ],
+        routerAddrs: ['192.168.1.1', '10.1.30.1'],
+      },
+    }, [pool('warp')], 'warp')
+    // сегменты доезжают асинхронным refresh'ем при открытии
+    await vi.waitFor(() => expect(dlg.text()).toContain('Локальные сети роутера'))
+    expect(dlg.text()).toContain('Гостевая сеть - 10.1.30.0/24')
+    const boxes = dlg.findAll('input[type=checkbox]')
+    await boxes[boxes.length - 1].setValue(true) // гостевая (последняя в DOM)
+    await nextTick()
+    const ta = dlg.find('textarea')
+    expect((ta.element as HTMLTextAreaElement).value).toBe('10.1.30.0/24')
+    await dlg.findAll('button').find((b) => b.text() === 'Создать')!.trigger('click')
+    await vi.waitFor(() => {
+      const post = f.mock.calls.find((c) => (c[0] as string).endsWith('/mt/device-group'))
+      expect(JSON.parse(post![1]!.body as string).ips).toEqual(['10.1.30.0/24'])
+    })
+    dlg.unmount()
+  })
+
+  it('без сегментов с бэкенда блок не показывается', async () => {
+    const { dlg } = await makeDialog({ '/mt/groups': { available: true, groups: [] } }, [pool('warp')], 'warp')
+    expect(dlg.text()).not.toContain('Локальные сети роутера')
+    dlg.unmount()
+  })
 })

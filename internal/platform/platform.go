@@ -54,6 +54,24 @@ type Endpointer interface {
 	IfaceEndpoints(device string) ([]string, error)
 }
 
+// LocalSubnet - IPv4-подсеть интерфейса самого роутера: домашняя LAN,
+// гостевой сегмент и т.д. CIDR - сетевой адрес («192.168.1.0/24»);
+// Title - человеческое имя сегмента, если платформа его знает
+// (описание интерфейса в RCI), иначе пусто.
+type LocalSubnet struct {
+	CIDR  string `json:"cidr"`
+	Iface string `json:"iface"`
+	Title string `json:"title,omitempty"`
+}
+
+// SubnetLister - опциональная возможность платформы: все локальные
+// IPv4-подсети роутера. Нужно панели для галочек «локальные сети» в
+// источниках группы (гостевые сегменты Кинетика не добавить по одному
+// хосту); веб-слой при ошибке/отсутствии падает на ядерный перебор.
+type SubnetLister interface {
+	LocalSubnets() ([]LocalSubnet, error)
+}
+
 // ShellRunner - опциональная возможность платформы: ограниченный шелл.
 // Нужен DNS-менеджеру: состояние dnsmasq/remap53 и uci-мутации
 // (46-док §3, срез OpenWrt 64-док).

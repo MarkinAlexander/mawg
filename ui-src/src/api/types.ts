@@ -21,6 +21,20 @@ export interface GroupPolicy {
   sourcesRouter?: boolean
 }
 
+// локальная IPv4-подсеть роутера (GET /lan/segments): домашняя LAN и
+// гостевые сегменты; title - имя сегмента с платформы (описание RCI,
+// uci-секция), если известно
+export interface LanSegment {
+  cidr: string
+  iface?: string
+  title?: string
+}
+
+export interface LanSegmentsRes {
+  segments: LanSegment[]
+  routerAddrs?: string[]
+}
+
 export interface Group {
   id: string
   name: string

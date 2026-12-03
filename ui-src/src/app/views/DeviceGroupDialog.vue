@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { ref } from 'vue'
-import { UiButton, UiDialog, UiHint, UiInput, UiSelect, UiTextarea, type UiSelectOption } from '../../components/ui'
+import { UiButton, UiCheckbox, UiDialog, UiHelp, UiHint, UiInput, UiSelect, UiTextarea, type UiSelectOption } from '../../components/ui'
 import { useStatus } from '../../stores/status'
 import { useToast } from '../../stores/toast'
 import { useConfirm } from '../../stores/confirm'
 import { useGroups } from '../../stores/groups'
 import { useIfaces } from '../../stores/ifaces'
+import { useLan } from '../../stores/lan'
 import { ApiError } from '../../api/client'
+import { setSegmentSource } from './groupsLogic'
 import type { DeviceBinding } from '../../api/types'
 
 // Диалог «устройство целиком через пул» (слово владельца 2026-10-28):
@@ -27,11 +29,16 @@ const { push } = useToast()
 const { confirm } = useConfirm()
 const groups = useGroups()
 const ifaces = useIfaces()
+const lan = useLan()
 
 const ips = ref('')
 const name = ref('')
 const target = ref('') // имя пула или 'iface:<device>' для внешнего
 const busy = ref(false)
+
+// галочки сегментов: гостевая подсеть целиком легальна на rev23+ -
+// бэкенд сам ставит группе localOnly (см. mtCreateDeviceGroup)
+const segments = computed(() => lan.state.segments)
 
 const poolOptions = computed<UiSelectOption[]>(() =>
   (status.data?.pools || [])
@@ -80,6 +87,7 @@ watch(open, (v) => {
   target.value = preset
   void groups.loadBindings() // реестр привязок - свежим к открытию
   void ifaces.refresh() // внешние интерфейсы - свежими к открытию
+  void lan.refresh() // сегменты локалки - свежими к открытию
 })
 
 const parsed = computed(() =>
@@ -88,6 +96,13 @@ const ipRe = /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/
 const badIps = computed(() => parsed.value.filter((s) => !ipRe.test(s)))
 
 const okEnabled = computed(() => !!target.value && parsed.value.length > 0 && badIps.value.length === 0)
+
+function segChecked(cidr: string): boolean {
+  return parsed.value.includes(cidr)
+}
+function segToggle(cidr: string, on: boolean): void {
+  ips.value = setSegmentSource(ips.value, cidr, on)
+}
 
 async function createAndToast(confirmCollision?: boolean): Promise<void> {
   await groups.createDeviceGroup({
@@ -171,6 +186,19 @@ async function save(): Promise<void> {
         mono
         placeholder="192.168.1.50&#10;192.168.1.51"
       />
+      <template v-if="segments.length">
+        <div class="sect seglabel">
+          Локальные сети роутера
+          <UiHelp text="подсети интерфейсов роутера, включая гостевые сегменты; галочка добавляет подсеть в список" />
+        </div>
+        <UiCheckbox
+          v-for="s in segments"
+          :key="s.cidr"
+          :model-value="segChecked(s.cidr)"
+          :label="s.title ? s.title + ' - ' + s.cidr : s.cidr"
+          @update:model-value="(v: boolean) => segToggle(s.cidr, v)"
+        />
+      </template>
       <UiHint
         v-if="badIps.length"
         :text="'Не похоже на IP/подсеть: ' + badIps.join(', ')"
@@ -203,6 +231,11 @@ async function save(): Promise<void> {
   font-weight: 600;
   font-size: 13px;
   margin: 12px 0 4px;
+}
+.seglabel {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 .excllist {
   display: flex;

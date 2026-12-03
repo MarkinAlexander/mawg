@@ -4,7 +4,7 @@ import {
   backupKind, cascadeOptions, cyclesValid, degradedText, dedupImportRules, dupsEntries, exportStamp, groupHasDup, importVerdict,
   groupMatchCount, groupMatches, hideOffGroups, hideOffRules, hlSegs, isDeviceGroup, normRuleValue, parseSources,
   parseImportFile, presetRulesLine, showAllRules, srcBadge, srcListInitial,
-  srcModeInitial, warnTitle, wireCascadeSel,
+  srcModeInitial, setSegmentSource, sourceCoversRouter, warnTitle, wireCascadeSel,
 } from './groupsLogic'
 
 function g(over: Partial<GroupView>): GroupView {
@@ -274,5 +274,31 @@ describe('isDeviceGroup', () => {
     expect(isDeviceGroup(g({ sources: ['192.168.1.50'], rules: [subnet('8.8.8.8/32')] }))).toBe(false);
     expect(isDeviceGroup(g({ rules: [subnet('0.0.0.0/0')] }))).toBe(false);
     expect(isDeviceGroup(g({ sources: ['192.168.1.50'], rules: [subnet('0.0.0.0/0', false)] }))).toBe(false);
+  });
+});
+
+describe('галочки сегментов', () => {
+  it('setSegmentSource: добавляет подсеть, повторная галочка - убирает', () => {
+    expect(setSegmentSource('192.168.1.50', '10.1.30.0/24', true)).toBe('192.168.1.50, 10.1.30.0/24');
+    expect(setSegmentSource('192.168.1.50, 10.1.30.0/24', '10.1.30.0/24', false)).toBe('192.168.1.50');
+    expect(setSegmentSource('', '10.1.30.0/24', true)).toBe('10.1.30.0/24');
+    expect(setSegmentSource('192.168.1.50, 10.1.30.0/24', '192.168.1.50', false)).toBe('10.1.30.0/24');
+  });
+});
+
+describe('sourceCoversRouter', () => {
+  const addrs = ['192.168.3.1', '10.1.30.1'];
+  it('точный адрес и накрывающая подсеть - да; хост вне и чужая подсеть - нет', () => {
+    expect(sourceCoversRouter('10.1.30.1', addrs)).toBe(true);
+    expect(sourceCoversRouter('10.1.30.0/24', addrs)).toBe(true);
+    expect(sourceCoversRouter('192.168.3.0/24', addrs)).toBe(true);
+    expect(sourceCoversRouter('10.1.30.99', addrs)).toBe(false);
+    expect(sourceCoversRouter('10.1.31.0/24', addrs)).toBe(false);
+  });
+  it('мусор и кривые маски не накрывают', () => {
+    expect(sourceCoversRouter('junk', addrs)).toBe(false);
+    expect(sourceCoversRouter('10.1.30.0/33', addrs)).toBe(false);
+    expect(sourceCoversRouter('10.1.30.0/abc', addrs)).toBe(false);
+    expect(sourceCoversRouter('10.1.30.0', addrs)).toBe(false);
   });
 });

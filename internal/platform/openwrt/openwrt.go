@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -170,6 +171,57 @@ func interfaceAddresses(command func(string, ...string) (string, error)) map[str
 		}
 	}
 	return byName
+}
+
+// LocalSubnets - все локальные IPv4-подсети роутера (br-lan, гостевые
+// мосты): ip -4 -o addr даёт адреса всех интерфейсов, имя uci-секции
+// network.<sec>.device идёт title (lan, guest). Сегменты netifd живут
+// на мостах br-*; WAN - порт/pppoe-wan без бриджа, его в галочках
+// показывать нечего. Мостов с адресами нет вовсе (нестандартная
+// разбивка) - отдаём всё с адресами: пустой список хуже лишней строки.
+func (b *Backend) LocalSubnets() ([]platform.LocalSubnet, error) {
+	return lanSubnets(run)
+}
+
+var uciSecDevRe = regexp.MustCompile(`^network\.([A-Za-z0-9_]+)\.device='(.*)'$`)
+
+func lanSubnets(command func(string, ...string) (string, error)) ([]platform.LocalSubnet, error) {
+	addrs := interfaceAddresses(command)
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("ip -4 -o addr не вернул адресов")
+	}
+	titles := map[string]string{}
+	if show, err := command("uci", "-q", "show", "network"); err == nil {
+		for _, line := range strings.Split(show, "\n") {
+			if m := uciSecDevRe.FindStringSubmatch(line); m != nil && titles[m[2]] == "" {
+				titles[m[2]] = m[1]
+			}
+		}
+	}
+	var out, bridges []platform.LocalSubnet
+	for dev, cidr := range addrs {
+		ip, ipn, err := net.ParseCIDR(cidr)
+		if err != nil || ip.To4() == nil {
+			continue
+		}
+		ones, bits := ipn.Mask.Size()
+		if bits != 32 || ones >= 32 || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		seg := platform.LocalSubnet{CIDR: ipn.String(), Iface: dev, Title: titles[dev]}
+		out = append(out, seg)
+		if strings.HasPrefix(strings.ToLower(dev), "br") {
+			bridges = append(bridges, seg)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("подсетей на интерфейсах не нашлось")
+	}
+	if len(bridges) > 0 {
+		out = bridges
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CIDR < out[j].CIDR })
+	return out, nil
 }
 
 // protoFor - proto netifd-секции под конфиг: AWG-поля требуют amneziawg,

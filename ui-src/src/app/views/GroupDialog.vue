@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { UiButton, UiColor, UiDialog, UiHelp, UiHint, UiIcon, UiInput, UiSelect, type UiSelectOption, UiSwitch } from '../../components/ui'
+import { UiButton, UiCheckbox, UiColor, UiDialog, UiHelp, UiHint, UiIcon, UiInput, UiSelect, type UiSelectOption, UiSwitch } from '../../components/ui'
 import { dialogBackWaitClean } from '../../components/ui/dialogBack'
 import { useGroups } from '../../stores/groups'
+import { useLan } from '../../stores/lan'
 import { useToast } from '../../stores/toast'
 import type { GroupPolicy, GroupView } from '../../api/types'
 import { G } from '../glossary'
 import {
-  parseSources, POLICY_HINTS, POLICY_OPTIONS, srcListInitial, srcModeHints,
-  SRC_MODE_OPTIONS, srcModeInitial,
+  parseSources, POLICY_HINTS, POLICY_OPTIONS, setSegmentSource, sourceCoversRouter,
+  srcListInitial, srcModeHints, SRC_MODE_OPTIONS, srcModeInitial,
 } from './groupsLogic'
 
 // Диалог группы (легаси editGroupDlg 1364 + egSave 2127): база (имя/цвет/
@@ -23,6 +24,7 @@ const open = defineModel<boolean>('open', { default: false });
 
 const { state, updateGroup, setPolicy } = useGroups();
 const { push } = useToast();
+const lan = useLan();
 const router = useRouter();
 
 // якорь «к наборам» из предупреждения: диалог закрывается, «Интерфейсы»
@@ -54,6 +56,24 @@ const srcSupported = computed(() => state.sourcesCapable);
 const srcHints = computed(() => srcModeHints(state.localOnlyCapable));
 const srcVisible = computed(() => !isCascade.value && srcSupported.value);
 const srcListVisible = computed(() => srcMode.value === 'list');
+
+// сегменты локалки (домашняя + гостевые): галочки вместо ручного ввода
+const segments = computed(() => lan.state.segments);
+// подсеть, накрывшая адрес роутера (гостевой сегмент): легальна, но
+// галка «Включая роутер» с ней бэкенд отвергает - гасим её сами
+const srcCoversRouter = computed(() =>
+  parseSources(srcList.value).some((s) => sourceCoversRouter(s, lan.state.routerAddrs)),
+);
+watch(srcCoversRouter, (v) => {
+  if (v) srcRouter.value = false;
+});
+
+function segChecked(cidr: string): boolean {
+  return parseSources(srcList.value).includes(cidr);
+}
+function segToggle(cidr: string, on: boolean): void {
+  srcList.value = setSegmentSource(srcList.value, cidr, on);
+}
 
 // интерфейсы группы (легаси 1370-1376)
 const ifaceOptions = computed<UiSelectOption[]>(() => {
@@ -95,6 +115,7 @@ watch(open, (v) => {
   srcList.value = srcListInitial(g);
   srcRouter.value = !!pol.sourcesRouter;
   if (!srcSupported.value && !isCascade.value) srcMode.value = 'all';
+  if (srcVisible.value) void lan.refresh();
 });
 
 async function save(): Promise<void> {
@@ -105,7 +126,8 @@ async function save(): Promise<void> {
   // старый MT без sources - режим принудительно all (легаси 1386-1389)
   const mode: GroupPolicy['sourcesMode'] = isCascade.value ? '' : (srcSupported.value ? srcMode.value : 'all');
   const sources = isCascade.value || !srcSupported.value ? [] : parseSources(srcList.value);
-  const router = mode === 'list' && srcRouter.value;
+  // подсеть с адресом роутера в списке: галка бэкендом отвергается - не шлём
+  const router = mode === 'list' && srcRouter.value && !srcCoversRouter.value;
   if (!isCascade.value && srcSupported.value && srcMode.value === 'list' && !sources.length && !srcRouter.value) {
     push('Пустой список: добавьте IP или включите роутер', true);
     return;
@@ -187,10 +209,24 @@ async function save(): Promise<void> {
           />
           <UiHelp :text="G.cidr" />
         </div>
+        <template v-if="segments.length">
+          <div class="seglabel">
+            Локальные сети роутера
+            <UiHelp text="подсети интерфейсов роутера, включая гостевые сегменты; галочка добавляет подсеть в список" />
+          </div>
+          <UiCheckbox
+            v-for="s in segments"
+            :key="s.cidr"
+            :model-value="segChecked(s.cidr)"
+            :label="s.title ? s.title + ' - ' + s.cidr : s.cidr"
+            @update:model-value="(v: boolean) => segToggle(s.cidr, v)"
+          />
+        </template>
         <UiSwitch
           v-model="srcRouter"
           label="Включая роутер"
-          hint="его адреса добавятся в источники сами"
+          :hint="srcCoversRouter ? 'в списке подсеть с адресом роутера (гостевой сегмент): сам роутер останется напрямую' : 'его адреса добавятся в источники сами'"
+          :disabled="srcCoversRouter"
         />
       </template>
     </template>
@@ -265,5 +301,13 @@ async function save(): Promise<void> {
   text-decoration: underline;
   cursor: pointer;
   white-space: nowrap;
+}
+.seglabel {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--dim);
 }
 </style>

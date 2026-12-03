@@ -185,3 +185,35 @@ func TestProtoForAWGConfig(t *testing.T) {
 		t.Fatalf("WG в awg-пуле: %s", p)
 	}
 }
+
+// сегменты локалки со всех интерфейсов: br-lan и гостевой мост с именами
+// uci-секций; WAN-порт без бриджа и /32 (пул) - мимо
+func TestLanSubnets(t *testing.T) {
+	addrs := "1: lo    inet 127.0.0.1/8 scope host lo\n" +
+		"3: br-lan    inet 192.168.1.1/24 brd 192.168.1.255 scope global br-lan\n" +
+		"4: br-guest  inet 10.1.30.1/24 brd 10.1.30.255 scope global br-guest\n" +
+		"6: eth1      inet 192.168.8.2/24 brd 192.168.8.255 scope global eth1\n" +
+		"5: proton    inet 10.2.0.2/32 brd 255.255.255.255 scope global proton\n"
+	uci := "network.lan=interface\nnetwork.lan.device='br-lan'\nnetwork.lan.proto='static'\n" +
+		"network.guest=interface\nnetwork.guest.device='br-guest'\nnetwork.guest.proto='static'\n" +
+		"network.wan=interface\nnetwork.wan.device='eth1'\nnetwork.wan.proto='dhcp'\n"
+	out, err := lanSubnets(cannedCommand("", addrs, uci))
+	if err != nil {
+		t.Fatalf("lanSubnets: %v", err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("сегменты: %+v", out)
+	}
+	if out[0].CIDR != "10.1.30.0/24" || out[0].Iface != "br-guest" || out[0].Title != "guest" {
+		t.Fatalf("гостевой: %+v", out[0])
+	}
+	if out[1].CIDR != "192.168.1.0/24" || out[1].Iface != "br-lan" || out[1].Title != "lan" {
+		t.Fatalf("домашний: %+v", out[1])
+	}
+
+	// мостов нет вовсе (нестандартная разбивка) - отдаём всё с адресами
+	out, err = lanSubnets(cannedCommand("", "4: eth0    inet 192.168.1.1/24 brd 192.168.1.255 scope global eth0\n", ""))
+	if err != nil || len(out) != 1 || out[0].Iface != "eth0" {
+		t.Fatalf("фолбэк без мостов: %v %+v", err, out)
+	}
+}

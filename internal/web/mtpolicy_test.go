@@ -248,10 +248,12 @@ func TestMTGroupSourcesDrift(t *testing.T) {
 // петлезащита источников группы (живой инцидент 12.11): адрес роутера в
 // списке источников уводит трафик САМОГО роутера в туннель группы -
 // инкапсуляция всех пулов зацикливается и интернет умирает целиком.
-// Редактор группы шёл в MT без проверок - теперь внятный отказ.
+// Подсеть, накрывшая адрес роутера (гостевой сегмент, шлюз сегмента -
+// сам роутер), легальна без галки на rev23+ (localOnly держит роутер
+// мимо guard'а) и отвергается с галкой и на старых ревизиях.
 func TestMTPolicySourcesRouterAddrRejected(t *testing.T) {
 	withRouterAddrs(t, []string{"192.168.0.1"})
-	ts, _, _ := newImportTestServer(t)
+	ts, mtState, _ := newImportTestServer(t)
 
 	code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/groups", `{"name":"src","interface":"awg0"}`)
 	if code != 200 {
@@ -266,11 +268,33 @@ func TestMTPolicySourcesRouterAddrRejected(t *testing.T) {
 	if code != 400 || !strings.Contains(string(raw), "адрес самого роутера") {
 		t.Fatalf("роутерный адрес должен отвергаться: %d %s", code, raw)
 	}
-	// вся подсеть роутера - тоже (кейс 0.62: br0 /24 ложно накрыл локалку)
+	// подсеть с адресом роутера + галка - OUTPUT-хук поймает трафик
+	// роутера по подсети, инкапсуляция зациклится
+	code, raw = httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/"+created.ID+"/policy",
+		`{"sourcesMode":"list","sources":["192.168.0.0/24"],"sourcesRouter":true}`)
+	if code != 400 || !strings.Contains(string(raw), "накрывает адрес роутера") {
+		t.Fatalf("подсеть с адресом роутера + галка: %d %s", code, raw)
+	}
+	// фикстурный форк rev4: sources умеет, localOnly нет - подсеть нельзя
 	code, raw = httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/"+created.ID+"/policy",
 		`{"sourcesMode":"list","sources":["192.168.0.0/24"]}`)
-	if code != 400 {
-		t.Fatalf("подсеть с адресом роутера: %d %s", code, raw)
+	if code != 400 || !strings.Contains(string(raw), "localOnly") {
+		t.Fatalf("подсеть на форке без localOnly: %d %s", code, raw)
+	}
+	// rev23+: гостевая подсеть принимается и доезжает до MT как есть
+	mtState.mu.Lock()
+	mtState.mtVersion = "0.8.2-rev23-mawg-dev"
+	mtState.mu.Unlock()
+	code, raw = httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/"+created.ID+"/policy",
+		`{"sourcesMode":"list","sources":["10.1.30.0/24","192.168.0.0/24"]}`)
+	if code != 200 {
+		t.Fatalf("подсеть на rev23+: %d %s", code, raw)
+	}
+	g := getView(t, ts.URL, created.ID)
+	// EffectiveSources дописывает адреса роутера к списку юзера всегда:
+	// с localOnly они безвредны - роутер мимо guard'а в OUTPUT-пути
+	if len(g.Sources) != 3 || g.Sources[0] != "10.1.30.0/24" || g.Sources[1] != "192.168.0.0/24" || g.Sources[2] != "192.168.0.1" {
+		t.Fatalf("sources в MT: %v", g.Sources)
 	}
 	// чистый список устройства - проходит
 	code, _ = httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/"+created.ID+"/policy",

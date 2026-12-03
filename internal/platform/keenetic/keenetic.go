@@ -408,6 +408,45 @@ func cidrOf(addr, mask string) string {
 	return fmt.Sprintf("%s/%d", addr, ones)
 }
 
+// LocalSubnets - все локальные IPv4-подсети сегментов роутера (домашняя
+// LAN и гостевые мосты): полный RCI-дамп несёт address+mask каждого
+// интерфейса, Slots() из него берёт одни wireguard-слоты. Сегменты у
+// NDM - объекты Bridge<N> (живой дамп KN-1011: Bridge0 «Home network»,
+// Bridge1 «Guest network»); WAN-порты (GigabitEthernet1, Usb*, PPPoE)
+// и туннели не Bridge - мимо, провайдерскую подсеть в галочках
+// показывать нечего. Гостевые точки доступа (AccessPoint_*) адреса не
+// имеют и отфильтруются сами; /32 (пир-адреса) - не сегменты.
+func (b *Backend) LocalSubnets() ([]platform.LocalSubnet, error) {
+	ifaces, err := b.interfaces()
+	if err != nil {
+		return nil, err
+	}
+	return lanSegments(ifaces), nil
+}
+
+func lanSegments(ifaces map[string]rciInterface) []platform.LocalSubnet {
+	var out []platform.LocalSubnet
+	for id, ifc := range ifaces {
+		if !strings.HasPrefix(strings.ToLower(id), "bridge") || ifc.Address == "" || ifc.Mask == "" {
+			continue
+		}
+		ip := net.ParseIP(ifc.Address)
+		mask := net.ParseIP(ifc.Mask)
+		if ip == nil || mask == nil || ip.To4() == nil {
+			continue
+		}
+		m := net.IPMask(mask.To4())
+		ones, bits := m.Size()
+		if bits != 32 || ones >= 32 || ip.To4().IsLoopback() || ip.To4().IsLinkLocalUnicast() {
+			continue
+		}
+		ipn := net.IPNet{IP: ip.To4().Mask(m), Mask: m}
+		out = append(out, platform.LocalSubnet{CIDR: ipn.String(), Iface: id, Title: ifc.Description})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CIDR < out[j].CIDR })
+	return out
+}
+
 // RCI разных прошивок отдаёт список интерфейсов то объектом, то массивом;
 // 5.2 alpha известна изменениями формата.
 func parseSlots(body []byte) ([]platform.SlotInfo, error) {

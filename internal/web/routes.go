@@ -138,6 +138,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/mt/backup-keep", s.putBackupKeep)
 	mux.HandleFunc("GET /api/v1/settings/server", s.getServerSettings)
 	mux.HandleFunc("GET /api/v1/lan/clients", s.lanClients)
+	mux.HandleFunc("GET /api/v1/lan/segments", s.lanSegments)
 	mux.HandleFunc("PUT /api/v1/settings/server", s.putServerSettings)
 	mux.HandleFunc("GET /api/v1/settings/sub-hwid", s.getSubHwid)
 	mux.HandleFunc("PUT /api/v1/settings/sub-hwid", s.putSubHwid)

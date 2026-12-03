@@ -32,6 +32,9 @@ type Fake struct {
 	// TunnelsOverride - системные туннели для SysTunnels (тесты списка
 	// интерфейсов: туннель чужого софта без слота и пула)
 	TunnelsOverride []platform.SlotInfo
+	// SubnetsOverride - локальные подсети для LocalSubnets; не задан -
+	// метод вернёт ошибку и веб-слой уйдёт в ядерный фолбэк
+	SubnetsOverride []platform.LocalSubnet
 
 	mtRestarts int
 }
@@ -184,6 +187,17 @@ func (f *Fake) RunShell(script string, timeout time.Duration) (string, error) {
 // MTConfigPath пуст: в синтетике дискового конфига MT нет, бэкапится
 // только shadow.
 func (f *Fake) MTConfigPath() string { return "" }
+
+// LocalSubnets - SubnetLister: список задаёт тест, иначе ошибка
+// (ядерный фолбэк веб-слоя на тестовой машине выдаёт её реальные подсети).
+func (f *Fake) LocalSubnets() ([]platform.LocalSubnet, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.SubnetsOverride == nil {
+		return nil, fmt.Errorf("fake: подсети не заданы")
+	}
+	return f.SubnetsOverride, nil
+}
 
 func (f *Fake) SaveConfig() error { return nil }
 

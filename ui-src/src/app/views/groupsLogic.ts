@@ -264,15 +264,15 @@ export function cyclesValid(fail: string, restore: string): boolean {
 // источники группы (легаси SRC_MODE_HINTS 1411, заполнение 1379-1389)
 
 export const SRC_MODE_HINTS: Record<string, string> = {
-  all: 'Через пул ходят устройства локальной сети; свой трафик роутера (пробы, DNS, проверки) идёт напрямую. Оговорка (до фикса форка): бэкенды пока прыгают OUTPUT для всех групп (форк rev22, mt-c), так что роутер тоже попадает в группу.',
+  all: 'Через пул ходят устройства всей локальной сети: домашней и гостевой, если она настроена. Оговорка (до фикса форка): бэкенды пока прыгают OUTPUT для всех групп (форк rev22, mt-c), так что свой трафик роутера тоже попадает в группу.',
   'all+router': 'Как «вся локальная сеть (без роутера)», плюс собственный трафик роутера уходит в группу (проверка IP с роутера покажет адрес туннеля).',
-  list: 'Через пул ходят только перечисленные адреса (роутер - по галке «Включая роутер»); остальные устройства - напрямую.',
+  list: 'Через пул ходят только перечисленные адреса и подсети (свои сети - домашнюю и гостевые - можно добавить галочками ниже); роутер - по галке «Включая роутер»; остальные устройства - напрямую.',
 };
 
 // форк rev23+ (localOnlyCapable): OUTPUT-прыжка у «вся локалка» нет -
 // оговорка про захват роутера снимается
 export const SRC_MODE_HINTS_LOCALONLY: Record<string, string> = {
-  all: 'Через пул ходят устройства локальной сети; свой трафик роутера (пробы, DNS, проверки) идёт напрямую: OUTPUT-прыжок группе не ставится.',
+  all: 'Через пул ходят устройства всей локальной сети: домашней и гостевой, если она настроена; свой трафик роутера (пробы, DNS, проверки) идёт напрямую. Чтобы пускать точечно сегменты или адреса, переключитесь на «только выбранные IP».',
   'all+router': SRC_MODE_HINTS['all+router'],
   list: SRC_MODE_HINTS.list,
 };
@@ -317,6 +317,45 @@ export function srcListInitial(g: GroupView): string {
 // split по запятым/переводам строк (легаси egSave 2133)
 export function parseSources(text: string): string[] {
   return text.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+// галочка сегмента: добавить/убрать подсеть в списке источников
+export function setSegmentSource(list: string, cidr: string, on: boolean): string {
+  const items = parseSources(list).filter((s) => s !== cidr);
+  if (on) items.push(cidr);
+  return items.join(', ');
+}
+
+// IPv4 в число; не IPv4 - NaN (клиентская копия проверки mtSetPolicy)
+function ip4num(s: string): number {
+  const p = s.split('.');
+  if (p.length !== 4) return NaN;
+  let n = 0;
+  for (const part of p) {
+    if (!/^\d+$/.test(part) || Number(part) > 255) return NaN;
+    n = n * 256 + Number(part);
+  }
+  return n;
+}
+
+// накрывает ли источник адрес роутера: точный IP или подсеть. Такой
+// подсетью легален гостевой сегмент (шлюз сегмента - сам роутер), но
+// галка «Включая роутер» с ним бэкендом отвергается - в диалоге гасим
+// её сами
+export function sourceCoversRouter(src: string, routerAddrs: string[]): boolean {
+  const slash = src.indexOf('/');
+  if (slash === -1) {
+    const ip = ip4num(src);
+    return !Number.isNaN(ip) && routerAddrs.some((ra) => ip4num(ra) === ip);
+  }
+  const ip = ip4num(src.slice(0, slash));
+  const bits = Number(src.slice(slash + 1));
+  if (Number.isNaN(ip) || !Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return routerAddrs.some((ra) => {
+    const rip = ip4num(ra);
+    return !Number.isNaN(rip) && (rip & mask) === (ip & mask);
+  });
 }
 
 // пресеты (легаси presetApply 2240-2259)

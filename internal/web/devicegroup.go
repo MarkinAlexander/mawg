@@ -60,38 +60,48 @@ func buildDeviceGroupOn(device, name string, sources []string) magitrickle.Group
 	}
 }
 
-// routerAddrConflicts - пересекается ли источник с адресами самого роутера.
-// Адрес роутера в группе устройства ЗАПРЕЩЁН: исходящие пакеты туннеля
-// (инкапсуляция WireGuard, запросы DNS-каскада) имеют src роутера, пройдут
-// src-гвард и получат метку - маршрут по метке ушлёт их обратно в туннель.
-// Петля (живой кейс 0.62: 6 млн пакетов за минуты) выжгает CPU и рвёт
-// весь egress роутера. Адреса роутера сравниваются как отдельные ХОСТЫ:
-// маска интерфейса описывает линк, а не «адреса роутера» (кейс 0.62:
-// br0 /24 ложно накрыл всю локалку).
-func routerAddrConflicts(src string, routerAddrs []net.IP) bool {
-	ip := net.ParseIP(src)
-	if ip == nil {
-		_, ipnet, err := net.ParseCIDR(src)
-		if err != nil {
-			return false
-		}
+// routerAddrHit - каким адресом роутера источник пересекается: exact=true
+// для точного IP, иначе подсеть накрыла адрес ra. Адрес роутера в группе
+// ЗАПРЕЩЁН: исходящие пакеты туннеля (инкапсуляция WireGuard, запросы
+// DNS-каскада) имеют src роутера, пройдут src-гвард и получат метку -
+// маршрут по метке ушлёт их обратно в туннель. Петля (живой кейс 0.62:
+// 6 млн пакетов за минуты) выжгает CPU и рвёт весь egress роутера.
+// Адреса роутера сравниваются как отдельные ХОСТЫ: маска интерфейса
+// описывает линк, а не «адреса роутера» (кейс 0.62: br0 /24 ложно накрыл
+// всю локалку). Подсеть, накрывшая адрес, - не всегда отказ: гостевой
+// сегмент (шлюз сегмента - сам роутер) легален на форке rev23+, где
+// syncLocalOnly держит OUTPUT-прыжок снятым.
+func routerAddrHit(src string, routerAddrs []net.IP) (hit net.IP, exact bool) {
+	if ip := net.ParseIP(src); ip != nil {
 		for _, ra := range routerAddrs {
-			if ipnet.Contains(ra) {
-				return true
+			if ra.Equal(ip) {
+				return ra, true
 			}
 		}
-		return false
+		return nil, false
+	}
+	_, ipnet, err := net.ParseCIDR(src)
+	if err != nil {
+		return nil, false
 	}
 	for _, ra := range routerAddrs {
-		if ra.Equal(ip) {
-			return true
+		if ipnet.Contains(ra) {
+			return ra, false
 		}
 	}
-	return false
+	return nil, false
+}
+
+// routerAddrConflicts - пересекается ли источник с адресами роутера хоть
+// как-то (для мест, где подсеть-покрытие разрешать нечем).
+func routerAddrConflicts(src string, routerAddrs []net.IP) bool {
+	ra, _ := routerAddrHit(src, routerAddrs)
+	return ra != nil
 }
 
 // routerIPv4s - адреса (IPv4+loopback) всех интерфейсов роутера, хостами.
-func routerIPv4s() []net.IP {
+// var для тестов: на тестовой машине адреса - её собственная LAN.
+var routerIPv4s = func() []net.IP {
 	var out []net.IP
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -165,13 +175,26 @@ func (s *Server) mtCreateDeviceGroup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, fmt.Errorf("нужен хотя бы один IP устройства (например 192.168.1.50; можно подсеть 192.168.1.0/24)"))
 		return
 	}
-	// адрес роутера нельзя: петля туннеля (см. routerAddrConflicts)
+	// адрес роутера нельзя: петля туннеля (см. routerAddrHit). Подсеть,
+	// накрывшая адрес (гостевой сегмент целиком в пул), допустима на
+	// rev23+: группе выставляем LocalOnly, и её OUTPUT-прыжок не
+	// возвращается (пул - дефолтным синком localOnly, внешний интерфейс -
+	// никто флаг не перетирает); на старых ревизиях отказ.
 	routerAddrs := routerIPv4s()
+	coversRouter := false
 	for _, src := range sources {
-		if routerAddrConflicts(src, routerAddrs) {
+		ra, exact := routerAddrHit(src, routerAddrs)
+		switch {
+		case exact:
 			writeErr(w, fmt.Errorf("%s - это адрес самого роутера: его трафик в пул заводить нельзя (инкапсуляция туннеля замкнётся на себя). Укажите адрес устройства локальной сети - телефон, ноутбук", src))
 			return
+		case ra == nil:
+			continue
+		case !s.mtLocalOnlyCapable(r.Context()):
+			writeErr(w, fmt.Errorf("%s - подсеть накрывает адрес роутера (%s): подключённый MagiTrickle без localOnly (нужен форк 0.8.2-rev23+) завернёт трафик роутера в пул и зациклит инкапсуляцию. Обновите форк или перечислите адреса устройств по одному", src, ra))
+			return
 		}
+		coversRouter = true
 	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -206,6 +229,11 @@ func (s *Server) mtCreateDeviceGroup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	g := buildDeviceGroupOn(device, name, sources)
+	// подсеть с адресом роутера в источниках: без localOnly OUTPUT-прыжок
+	// форка завернул бы трафик роутера в эту группу (см. развилку выше)
+	if coversRouter {
+		g.LocalOnly = true
+	}
 	// AddGroup = append в конец списка одним bulk PUT в защитном окне
 	if err := s.engine.RetryMTWrite("panel", func() error {
 		return client.AddGroup(r.Context(), g)

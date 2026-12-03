@@ -118,9 +118,6 @@ func TestDeviceGroupEndpointGuards(t *testing.T) {
 // Цель «внешний интерфейс» (слово владельца 11.2026): для tun чужого
 // софта - сразу указать устройства, правило создаётся без пула. Внешний
 // должен быть помечен «Сделать внешним», иначе отказ с подсказкой.
-// Цель «внешний интерфейс» (слово владельца 11.2026): для tun чужого
-// софта - сразу указать устройства, правило создаётся без пула. Внешний
-// должен быть помечен «Сделать внешним», иначе отказ с подсказкой.
 func TestCreateDeviceGroupOnExternalIface(t *testing.T) {
 	srv, fm, st := zonesServer(t, "0.8.2-rev13-mawg-dev")
 
@@ -144,5 +141,48 @@ func TestCreateDeviceGroupOnExternalIface(t *testing.T) {
 	}
 	if len(st.DeviceBindings()) != 0 {
 		t.Fatalf("реестр привязок не для внешних: %+v", st.DeviceBindings())
+	}
+}
+
+// гостевой сегмент (подсеть, накрывшая адрес роутера) целиком через пул:
+// на rev23+ принимается, группе ставится localOnly - OUTPUT-прыжок форка
+// не завернёт трафик роутера; точный адрес и старый форк - отказ
+func TestDeviceGroupGuestSubnet(t *testing.T) {
+	orig := routerIPv4s
+	// шлюз гостевого сегмента - сам роутер (кейс Кинетика 10.1.30.0/24)
+	routerIPv4s = func() []net.IP { return []net.IP{net.IP{10, 1, 30, 1}.To4()} }
+	t.Cleanup(func() { routerIPv4s = orig })
+
+	srv, fm, st := zonesServer(t, "0.8.2-rev23-mawg-dev")
+	if err := st.SetIfaceMode("tun9", store.IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	code, out := postJSON(t, srv.URL+"/api/v1/mt/device-group",
+		`{"iface":"tun9","ips":["10.1.30.0/24"]}`)
+	if code != http.StatusOK {
+		t.Fatalf("подсеть на rev23+: %d %v", code, out)
+	}
+	if len(fm.groups) != 1 || !fm.groups[0].LocalOnly {
+		t.Fatalf("группа без localOnly: %+v", fm.groups)
+	}
+	if len(fm.groups[0].Sources) != 1 || fm.groups[0].Sources[0] != "10.1.30.0/24" {
+		t.Fatalf("sources: %+v", fm.groups[0].Sources)
+	}
+	// точный адрес роутера - отказ на любой ревизии
+	code, out = postJSON(t, srv.URL+"/api/v1/mt/device-group",
+		`{"iface":"tun9","ips":["10.1.30.1"]}`)
+	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "это адрес самого роутера") {
+		t.Fatalf("адрес роутера: %d %v", code, out)
+	}
+
+	// фикстурный rev4 умеет sources, но не localOnly - подсеть нельзя
+	srv4, _, st4 := zonesServer(t, "0.8.2-rev4-mawgfix2")
+	if err := st4.SetIfaceMode("tun9", store.IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	code, out = postJSON(t, srv4.URL+"/api/v1/mt/device-group",
+		`{"iface":"tun9","ips":["10.1.30.0/24"]}`)
+	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "localOnly") {
+		t.Fatalf("подсеть на rev4: %d %v", code, out)
 	}
 }

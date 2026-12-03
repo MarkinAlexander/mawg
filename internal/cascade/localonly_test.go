@@ -38,10 +38,11 @@ func localOnlyFixture(t *testing.T, version string, groups []magitrickle.Group) 
 	return func() []magitrickle.Group { return groups }, &groups, nil
 }
 
-// «вся локалка» (дефолт пуловой группы без stored-политики) на rev23+
-// получает localOnly=true одним bulk-PUT; «+ роутер» и «список» гвардят
-// роутера сами; каскад, dns-tunnel и чужая группа вне пулов не трогаются.
-// Старая ревизия (rev22) - синк молчит (поле проигнорировалось бы).
+// «вся локалка» (дефолт пуловой группы без stored-политики) и «список»
+// без галки роутера на rev23+ получают localOnly=true одним bulk-PUT
+// (список может накрывать адрес роутера - гостевой сегмент); «+ роутер»
+// гвардит роутера сам; каскад, dns-tunnel и чужая группа вне пулов не
+// трогаются. Старая ревизия (rev22) - синк молчит (поле проигнорировалось бы).
 func TestSyncLocalOnly(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -66,6 +67,9 @@ func TestSyncLocalOnly(t *testing.T) {
 			if err := st.SetGroupPolicy("p3", &store.GroupPolicy{SourcesMode: "list", Sources: []string{"10.0.0.9"}}); err != nil {
 				t.Fatal(err)
 			}
+			if err := st.SetGroupPolicy("p4", &store.GroupPolicy{SourcesMode: "list", Sources: []string{"10.0.0.9"}, SourcesRouter: true}); err != nil {
+				t.Fatal(err)
+			}
 			if err := st.SetCascades([]store.CascadeEntry{{Group: "casc", Name: "каскад", Source: "pool:proton", Via: "pool:warp"}}); err != nil {
 				t.Fatal(err)
 			}
@@ -73,6 +77,7 @@ func TestSyncLocalOnly(t *testing.T) {
 				{ID: "p1", Name: "пул1", Interface: "proton", Enable: true},
 				{ID: "p2", Name: "пул2", Interface: "proton", Enable: true},
 				{ID: "p3", Name: "пул3", Interface: "proton", Enable: true},
+				{ID: "p4", Name: "пул4", Interface: "proton", Enable: true},
 				{ID: "casc", Name: "Служебная: proton через warp", Interface: "warp", Enable: true},
 				// служебная по имени, но НЕ зарегистрированная в сторе (кейс
 				// 0.62): флаг, поставленный зря, обязан сняться обратным дрейфом
@@ -119,10 +124,10 @@ func TestSyncLocalOnly(t *testing.T) {
 			for _, g := range put[0] {
 				byID[g.ID] = g.LocalOnly
 			}
-			if !byID["p1"] {
-				t.Fatalf("p1 (вся локалка) остался без localOnly: %v", byID)
+			if !byID["p1"] || !byID["p3"] {
+				t.Fatalf("p1 (вся локалка) и p3 (список без галки) должны получить localOnly: %v", byID)
 			}
-			for _, id := range []string{"p2", "p3", "casc", "svc", "dns", "foreign"} {
+			for _, id := range []string{"p2", "p4", "casc", "svc", "dns", "foreign"} {
 				if byID[id] {
 					t.Fatalf("%s неожиданно получил localOnly=true", id)
 				}

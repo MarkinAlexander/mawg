@@ -134,3 +134,27 @@ components: base,opkg,wireguard,wireguard-server
 		t.Fatal("component wireguard not parsed")
 	}
 }
+
+// сегменты локалки из полного дампа: только Bridge-объекты NDM (живой
+// дамп KN-1011: сегменты - Bridge0/Bridge1, WAN - порт) с описаниями;
+// WAN-порт, wireguard-слоты /32, ppp и точки доступа (без адреса) - мимо
+func TestLanSegments(t *testing.T) {
+	ifaces := map[string]rciInterface{
+		"Bridge0":          {ID: "Bridge0", Description: "Домашняя сеть", Address: "192.168.3.1", Mask: "255.255.255.0"},
+		"Bridge1":          {ID: "Bridge1", Description: "Гостевая сеть", Address: "10.1.30.1", Mask: "255.255.255.0"},
+		"Wireguard0":       {ID: "Wireguard0", Description: "vpn", Address: "10.8.0.2", Mask: "255.255.255.255"},
+		"Ppp0":             {ID: "Ppp0", Description: "Интернет", Address: "203.0.113.5", Mask: "255.255.255.255"},
+		"GigabitEthernet1": {ID: "GigabitEthernet1", Description: "Подключение Ethernet", Address: "203.0.113.109", Mask: "255.255.252.0"},
+		"AccessPoint_4":    {ID: "AccessPoint_4", Description: "Гостевой Wi-Fi"},
+	}
+	out := lanSegments(ifaces)
+	if len(out) != 2 {
+		t.Fatalf("сегменты: %+v", out)
+	}
+	if out[0].CIDR != "10.1.30.0/24" || out[0].Iface != "Bridge1" || out[0].Title != "Гостевая сеть" {
+		t.Fatalf("гостевой: %+v", out[0])
+	}
+	if out[1].CIDR != "192.168.3.0/24" || out[1].Iface != "Bridge0" || out[1].Title != "Домашняя сеть" {
+		t.Fatalf("домашний: %+v", out[1])
+	}
+}
