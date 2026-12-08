@@ -12,7 +12,7 @@ export const KIND_RU: Record<string, string> = {
   magitrickle: 'MagiTrickle', install: 'установка', policy: 'политика',
   sources: 'источник', probe: 'проверка', subupdate: 'подписка',
   restore: 'восстановление', 'smart-cascade': 'умный каскад',
-  cascade: 'каскад', slots: 'слоты', warp: 'WARP',
+  cascade: 'каскад', slots: 'слоты', warp: 'WARP', sniq: 'sniq',
 };
 export const kindRu = (k: string) => KIND_RU[k] || k;
 
@@ -100,7 +100,23 @@ export function busyTextOf(busyId: string): string {
     return 'Качаем релиз форка из GitHub и обновляем штатным менеджером пакетов; конфиг и группы сохраняются, служба MagiTrickle перезапустится. Это занимает до пары минут.';
   if (busyId === 'mihomo')
     return 'Качаем релиз mihomo (Clash.Meta) из GitHub, проверяем сумму и тест-запуск. Распакованное ядро ~54 МБ - это до пары минут.';
+  if (busyId === 'sniq')
+    return 'Качаем релиз sniq из GitHub (архив ~1 МБ), проверяем тест-запуск и ставим сервисом с автозапуском. Обычно это меньше минуты.';
   return 'Идёт установка. Это может занять до пары минут - не закрывайте панель.';
+}
+
+// бейдж состояния демона sniq (126-док)
+export function sniqStateBadge(s: { installed: boolean; healthy: boolean; running?: boolean }): { text: string; variant: 'ok' | 'err' | 'warn' | 'muted' } {
+  if (!s.installed) return { text: 'не установлен', variant: 'muted' };
+  if (s.healthy) return { text: 'работает', variant: 'ok' };
+  if (s.running) return { text: 'не отвечает', variant: 'err' };
+  return { text: 'остановлен', variant: 'warn' };
+}
+
+// память демона sniq одной строкой (таблица + потоки), для «не растёт ли»
+export function sniqMemOf(s: { stats?: { table?: { memory?: number }; flows?: { memory?: number } } }): string {
+  const kb = (n?: number) => (n || 0) / 1024;
+  return `${(kb(s.stats?.table?.memory) + kb(s.stats?.flows?.memory)).toFixed(0)} КБ`;
 }
 
 // размер релизного ассета в мегабайтах для подписи ссылки

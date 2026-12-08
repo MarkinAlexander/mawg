@@ -101,6 +101,12 @@ export const SEARCH_PLACES: SearchPlace[] = [
     anchor: 'card-system',
   },
   {
+    title: 'SNI-помощник sniq (адреса мимо DNS)',
+    keywords: ['sniq', 'sni', 'сниффер', 'doh', 'dns', 'ручной dns', 'адреса сайтов', 'помощник'],
+    route: '/next/system',
+    anchor: 'card-system',
+  },
+  {
     title: 'Журнал событий',
     keywords: ['события', 'журнал', 'лог', 'логи', 'events'],
     route: '/next/system',

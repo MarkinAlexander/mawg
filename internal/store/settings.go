@@ -487,6 +487,24 @@ func (s *Store) SetRCIToken(token string) error {
 	return s.saveLocked(filepath.Join(s.base, "config.json"), s.root)
 }
 
+// SniqSettings - доступ к API демона sniq (126-док): адрес с дефолтом,
+// токен наружу не отдаём в открытую - только для исходящих запросов.
+func (s *Store) SniqSettings() (enabled bool, url, token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	withDef := s.root.Settings.WithDefaults()
+	return s.root.Settings.SniqEnabled, withDef.SniqURL, s.root.Settings.SniqToken
+}
+
+func (s *Store) SetSniqSettings(enabled bool, url, token string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.root.Settings.SniqEnabled = enabled
+	s.root.Settings.SniqURL = strings.TrimSpace(url)
+	s.root.Settings.SniqToken = strings.TrimSpace(token)
+	return s.saveLocked(filepath.Join(s.base, "config.json"), s.root)
+}
+
 func (s *Store) IfaceProbe(device string) *ProbeConfig {
 	s.mu.Lock()
 	defer s.mu.Unlock()

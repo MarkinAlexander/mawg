@@ -232,3 +232,74 @@ describe('SettingsView - карточка настроек', () => {
     w.unmount();
   });
 });
+
+describe('SettingsView - ручная установка бинаря mawg', () => {
+  function manualStub() {
+    return vi.fn(async (url: string) => {
+      if (url.endsWith('/system/update/manual-info')) {
+        return new Response(JSON.stringify({ current: 'v9.9.9', arch: 'mipsle', assetName: 'mawg-linux-mipsle', releasesURL: 'https://github.com/x/releases' }), { status: 200 });
+      }
+      if (url.endsWith('/system/update/upload')) {
+        // multipart: возвращаем «проанализированный откат»
+        return new Response(JSON.stringify({ ok: true, version: 'v0.8.14', current: 'v9.9.9', relation: 'older', arch: 'mipsle' }), { status: 200 });
+      }
+      if (url.endsWith('/system/update/upload/apply')) {
+        return new Response(JSON.stringify({ ok: 'restarting', from: 'v9.9.9', to: 'v0.8.14' }), { status: 200 });
+      }
+      if (url.endsWith('/settings/server')) {
+        return new Response(JSON.stringify(srvData), { status: 200 });
+      }
+      if (url.endsWith('/lan/clients')) {
+        return new Response(JSON.stringify({ clients: [] }), { status: 200 });
+      }
+      if (url.endsWith('/system/update/check')) {
+        return new Response(JSON.stringify({ current: 'v9.9.9', latest: 'v9.9.9', update: false }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+  }
+
+  it('«?» называет файл под архитектуру роутера', async () => {
+    vi.stubGlobal('fetch', manualStub());
+    const w = mount(defineComponent(() => () => [h(SettingsView), h(ConfirmHost)]));
+    await vi.waitFor(() => expect(useServerSettings().state.loaded).toBe(true));
+    await nextTick();
+    const q = w.find('.manual-help .uihelp');
+    expect(q.exists()).toBe(true);
+    await q.trigger('click');
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(q.attributes('aria-expanded')).toBe('true');
+    const pop = q.element.closest('.uihelp-wrap')?.querySelector('.uihelp-pop');
+    expect(pop).toBeTruthy();
+    expect(pop!.textContent).toContain('mawg-linux-mipsle');
+    expect(pop!.textContent).toContain('откатиться');
+    w.unmount();
+  });
+
+  it('загрузка бинаря: подтверждение отката и применение с ожиданием возврата', async () => {
+    const f = manualStub();
+    vi.stubGlobal('fetch', f);
+    const w = mount(defineComponent(() => () => [h(SettingsView), h(ConfirmHost)]));
+    await vi.waitFor(() => expect(useServerSettings().state.loaded).toBe(true));
+    await nextTick();
+    const input = w.find('.manual-upload input[type=file]');
+    expect(input.exists()).toBe(true);
+    // jsdom без DataTransfer: файл подменяем свойством и дергаем change
+    const file = new File(['x'], 'mawg-linux-mipsle');
+    Object.defineProperty(input.element, 'files', { value: [file] });
+    await input.trigger('change');
+    // анализ прошёл -> confirm открыт и честно называет откат
+    await vi.waitFor(() => expect(useConfirm().state.open).toBe(true));
+    expect(useConfirm().state.text).toContain('ОТКАТ');
+    useConfirm().ok();
+    await vi.waitFor(() => {
+      const apply = f.mock.calls.find((c) => String(c[0]).endsWith('/system/update/upload/apply'));
+      expect(apply).toBeTruthy();
+    });
+    // диалог ожидания возврата панели открыт
+    const dlg = w.findAll('h3').map((x) => x.text());
+    expect(dlg.some((t) => t.includes('Установка бинаря'))).toBe(true);
+    w.unmount();
+  });
+});

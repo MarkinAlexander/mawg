@@ -9,6 +9,7 @@ import { useToast } from '../../stores/toast'
 import type { SystemItem } from '../../api/types'
 import LxInstallDialog from './LxInstallDialog.vue'
 import SystemCores from './SystemCores.vue'
+import SystemSniq from './SystemSniq.vue'
 import SystemDiag from './SystemDiag.vue'
 import SystemJournal from './SystemJournal.vue'
 import { SYSTEM_COLUMNS, busyTextOf, sourceLabel } from './systemLogic'
@@ -283,6 +284,10 @@ const resultOpen = computed({
     </div>
 
     <SystemCores
+      :busy-id="busyId"
+      :run-install="runInstall"
+    />
+    <SystemSniq
       :busy-id="busyId"
       :run-install="runInstall"
     />

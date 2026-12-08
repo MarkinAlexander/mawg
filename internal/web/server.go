@@ -37,6 +37,9 @@ type Server struct {
 	// черновик загруженного бинаря/пакета между фазами analyze/apply
 	upMu    sync.Mutex
 	upDraft uploadDraft
+	// mawgUpPath - загруженный вручную бинарь mawg между фазами
+	// проверки и установки (selfupdate)
+	mawgUpPath string
 	IPGate  *auth.IPGate
 	// warpReg - регистратор Cloudflare WARP (генератор конфигов);
 	// nil = штатный клиент, подменяется в тестах.

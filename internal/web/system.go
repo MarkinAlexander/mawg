@@ -11,6 +11,7 @@ import (
 
 	"mawg/internal/platform/keenetic"
 	"mawg/internal/provision"
+	"mawg/internal/sniq"
 	"mawg/internal/store"
 )
 
@@ -40,6 +41,26 @@ func (s *Server) systemCheck() provision.Result {
 	// MagiTrickle: opkg-версия пакета != ревизии нашего бинаря (форк
 	// ставится поверх пакета) - показываем реальную
 	s.enrichMagitrickleVersion(res.Items)
+	// sniq ставится нашим кодом из релиза GitHub (126-док): строка как у MT,
+	// действие перехватывает postSystemInstall
+	p := s.sniqPaths()
+	if sniq.Installed(p) {
+		note := "пассивный сниффер SNI; управляется карточкой ниже"
+		if !sniq.ManagedByMawg(p) {
+			note = "установлен вне панели: заменять и удалять не буду"
+		}
+		res.Items = append(res.Items, provision.Item{
+			ID: "sniq", Title: "SNI-помощник sniq", Installed: true,
+			Version: sniqMarkerVersion(p), Note: note,
+		})
+	} else {
+		res.Items = append(res.Items, provision.Item{
+			ID: "sniq", Title: "SNI-помощник sniq", Installed: false,
+			Action: "sniq", ActionLabel: "установить",
+			Note: "доменные группы ловят адреса мимо DNS (ручной DNS, DoH, кэш)",
+			Confirm: "Пассивный сниффер SNI (один небольшой бинарь, ~1 МБ) скачивается из релиза на GitHub, проверяется тест-запуском и ставится сервисом с автозапуском. Таблица имён живёт только в оперативной памяти с жёстким потолком, на флешку ничего не пишется.",
+		})
+	}
 	return res
 }
 
@@ -101,6 +122,11 @@ func (s *Server) postSystemInstall(w http.ResponseWriter, r *http.Request) {
 	// под opkg/apk) - шелл-скрипт bin.magitrickle.dev больше не предлагаем
 	if req.ID == "magitrickle" {
 		s.installMagitrickle(w, r)
+		return
+	}
+	// sniq - из релиза GitHub своим установщиком (126-док)
+	if req.ID == "sniq" {
+		s.postSniqInstall(w, r)
 		return
 	}
 	check := s.systemCheck()

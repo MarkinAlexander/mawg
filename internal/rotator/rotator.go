@@ -59,6 +59,7 @@ type Engine struct {
 	tunnelAt    time.Time
 
 	casc       *cascade.Manager
+	sniqW      *sniqWorker
 	tickN      int
 	polFails   map[string]int
 	polOks     map[string]int
@@ -118,6 +119,7 @@ func New(st *store.Store, b platform.Backend, mt *magitrickle.Client) *Engine {
 	if mt != nil {
 		e.casc = cascade.New(st, mt)
 		e.casc.Retry = e.RetryMTWrite
+		e.sniqW = newSniqWorker(st, mt, e.casc)
 		// BeforeWrite - окно мутации на клиенте: фактическая запись групп
 		// (движок, панель, рестор, импорт) снимает OUTPUT-хуки и возвращает
 		// их сразу после записи (AfterMutate -> SyncHooks); no-op-мутация
@@ -138,6 +140,29 @@ func New(st *store.Store, b platform.Backend, mt *magitrickle.Client) *Engine {
 
 // Cascade - менеджер служебных групп-каскадов (nil без magitrickle).
 func (e *Engine) Cascade() *cascade.Manager { return e.casc }
+
+// SniqStatus - снимок поллера sniq для карточки «Система».
+func (e *Engine) SniqStatus() SniqStatus {
+	if e.sniqW == nil {
+		return SniqStatus{}
+	}
+	return e.sniqW.status()
+}
+
+// SniqTeardown - немедленно снять managed-правила sniq (удаление демона).
+func (e *Engine) SniqTeardown() {
+	if e.sniqW != nil {
+		e.sniqW.teardown()
+	}
+}
+
+// SetSniqSupervisor - подключает рестарт/детект бинаря установщика sniq.
+func (e *Engine) SetSniqSupervisor(restart func(ctx context.Context) error, binPresent func() bool) {
+	if e.sniqW != nil {
+		e.sniqW.Restart = restart
+		e.sniqW.BinPresent = binPresent
+	}
+}
 
 // SyncExclusions - немедленно применить исключения из обработки
 // (PUT-хендлеры исключений); тихо без magitrickle.
@@ -173,6 +198,9 @@ func (e *Engine) Start(parent context.Context) {
 	e.stop = cancel
 	go e.loop(ctx)
 	go e.probeMagitrickleCompatibility(ctx)
+	if e.sniqW != nil {
+		go e.sniqW.loop(ctx)
+	}
 }
 
 func (e *Engine) Stop() {

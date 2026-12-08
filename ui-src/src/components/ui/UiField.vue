@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { useId } from 'vue'
+import UiHelp from './UiHelp.vue'
 import UiHint from './UiHint.vue'
 
 // Обёртка «подпись + контрол + серый hint + ошибка» (44-дока §4).
-// tooltip идёт в title подписи. Контрол получает id через slot props
-// (для связки label[for]); внутренние компоненты кита bind'ят сами.
+// tooltip идёт в title подписи, help - видимый [?] с поповером рядом с
+// подписью (когда пояснение должно быть заметным, а не по наведению).
+// Контрол получает id через slot props (для связки label[for]);
+// внутренние компоненты кита bind'ят сами.
 const props = defineProps<{
   label: string
   hint?: string
   tooltip?: string
+  help?: string
   required?: boolean
   error?: string
 }>()
@@ -29,6 +33,10 @@ const id = useId()
         class="req"
         title="обязательное"
       >*</span>
+      <UiHelp
+        v-if="props.help"
+        :text="props.help"
+      />
     </label>
     <slot :id="id" />
     <UiHint

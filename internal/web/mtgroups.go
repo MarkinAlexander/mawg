@@ -13,9 +13,21 @@ import (
 	"strings"
 	"time"
 
+	"mawg/internal/cascade"
 	"mawg/internal/magitrickle"
 	"mawg/internal/store"
 )
+
+// countSniqRules - managed-правила sniq в группе (для sniqCount во вью).
+func countSniqRules(rules []magitrickle.Rule) int {
+	n := 0
+	for _, r := range rules {
+		if r.Name == cascade.SniqRuleName && r.Type == "subnet" {
+			n++
+		}
+	}
+	return n
+}
 
 func (s *Server) mtClient() *magitrickle.Client {
 	if s.mt != nil {
@@ -195,6 +207,9 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 		// ссылок, кейс владельца 12.11: dns-tunnel смотрел на имя пула,
 		// а не устройства)
 		IfaceDead bool `json:"ifaceDead,omitempty"`
+		// SniqCount - сколько адресов в группе ведёт синк sniq (126-док):
+		// сами managed subnet-правила из редактируемого списка скрыты
+		SniqCount int `json:"sniqCount,omitempty"`
 	}
 	policies := map[string]store.GroupPolicy{}
 	for id, p := range s.store.GroupPoliciesAll() {
@@ -215,7 +230,20 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 	out := make([]groupView, 0, len(groups))
 	seen := map[string]bool{}
 	for _, g := range groups {
+		// managed-правила sniq (126-док) не показываются в редактируемом
+		// списке - их ведёт синк; вместо N строк правил панель видит счётчик
 		gv := groupView{Group: g}
+		if n := countSniqRules(g.Rules); n > 0 {
+			gv.SniqCount = n
+			kept := make([]magitrickle.Rule, 0, len(g.Rules))
+			for _, rl := range g.Rules {
+				if rl.Name == cascade.SniqRuleName && rl.Type == "subnet" {
+					continue
+				}
+				kept = append(kept, rl)
+			}
+			gv.Rules = kept
+		}
 		if t, ok := titles[g.Interface]; ok && t != g.Interface {
 			gv.InterfaceTitle = t
 		}

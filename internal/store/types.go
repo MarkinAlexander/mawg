@@ -569,6 +569,15 @@ type Settings struct {
 	// путь устройств. Keenetic ipv6-часть не применяется (ndm не имеет
 	// ipv6 host - проверено 09.11), честно показывается в панели.
 	DnsHosts []DnsHost `json:"dnsHosts,omitempty"`
+	// Sniq* - интеграция SNI-помощника sniq (126-док, этап 4): пассивный
+	// сниффер ведёт «имя -> адрес» мимо DNS, mawg синкает совпавшие адреса
+	// в доменные группы как managed subnet-правила. Enabled - синк работает;
+	// URL - где слушать API демона; Token - bearer, прописывается и в конфиг
+	// демона при установке/смене (listen/token у sniq вступают после
+	// рестарта демона).
+	SniqEnabled bool   `json:"sniqEnabled,omitempty"`
+	SniqURL     string `json:"sniqUrl,omitempty"`
+	SniqToken   string `json:"sniqToken,omitempty"`
 }
 
 // DnsHost - запись своего списка локальных имён (Settings.DnsHosts).
@@ -665,6 +674,9 @@ func (s Settings) WithDefaults() Settings {
 	}
 	if out.BundleRestoreCycles <= 0 {
 		out.BundleRestoreCycles = 3
+	}
+	if out.SniqURL == "" {
+		out.SniqURL = "http://127.0.0.1:8096"
 	}
 	return out
 }

@@ -68,6 +68,9 @@ export interface GroupView extends Group {
   // группа состоит в наборе (вкладка «Интерфейсы», «Наборы»): набор
   // переписывает интерфейс группы на своего участника раз в минуту
   bundle?: string
+  // адресов, выученных sniq в этой группе (126-док): сами managed
+  // subnet-правила в списке правил скрыты, виден только счётчик
+  sniqCount?: number
 }
 
 // запись реестра «пул ↔ устройство через пул» (97-док): зеркало
@@ -670,6 +673,54 @@ export interface SystemCheckRes {
   items: SystemItem[]
 }
 
+// ===== sniq: SNI-помощник (126-док, зеркало internal/web/sniq.go) =====
+
+// GET /sniq/status: счётчики демона (GET /stats sniq без изменений имён)
+export interface SniqStats {
+  version: string
+  uptime_s: number
+  packets: number
+  kernel_drops: number
+  observations: number
+  table: { names: number; addresses: number; memory: number }
+  flows: { memory: number }
+}
+
+export interface SniqStatus {
+  installed: boolean
+  managed: boolean // ставила панель (маркер): обновлять/удалять можно
+  enabled: boolean // синк адресов в группы включён
+  healthy: boolean
+  running?: boolean
+  version: string
+  url: string
+  tokenConfigured: boolean
+  // суффикс релизных архивов sniq для архитектуры этого роутера
+  // (linux-mipsel, ...): подсказка «Загрузить архив» называет точный файл
+  arch?: string
+  stats?: SniqStats
+  learned?: { groups: Record<string, number>; total: number }
+  lastError?: string
+  lastOk?: string
+}
+
+// GET /sniq/releases: последний релиз GitHub под архитектуру роутера
+export interface SniqReleases {
+  tag: string
+  arch: string
+  archDetail: string
+  asset: { name: string; url: string; size: number } | null
+  current: string
+  updateAvailable?: boolean
+}
+
+// PUT /sniq/settings
+export interface SniqSettingsRes {
+  enabled: boolean
+  url: string
+  tokenConfigured: boolean
+}
+
 // GET /cores/singbox/sources: источники установки ядра sing-box
 export interface SingboxSourceInfo {
   id: string
@@ -730,6 +781,27 @@ export interface UpdateInfo {
   update: boolean
   url?: string
   error?: string
+}
+
+// GET /system/update/manual-info: какой файл релиза качать этому роутеру
+// (без GitHub - подсказка нужна и когда с роутера его нет)
+export interface ManualUpdateInfo {
+  current: string
+  arch: string
+  archDetail?: string
+  assetName: string
+  releasesURL: string
+}
+
+// POST /system/update/upload (фаза проверки загруженного бинаря)
+export interface ManualUploadAnalyze {
+  ok: boolean
+  error?: string
+  version?: string
+  current?: string
+  relation?: 'same' | 'newer' | 'older'
+  sizeBytes?: number
+  arch?: string
 }
 
 export interface LanClient {

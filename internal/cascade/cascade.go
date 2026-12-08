@@ -31,12 +31,12 @@ type Manager struct {
 		IfaceEndpoints(device string) ([]string, error)
 	}
 
-	mu       sync.Mutex
-	wrapper  bool                                 // в mangle OUTPUT видны чужие MR_*-цепочки (обёртка юзера)
-	mutating int                                  // глубина окна мутации: SyncHooks в нём молчит (см. beginMutate)
-	exclActive bool                               // исключения могли остаться в цепочках - синк продолжает вычищать (exclusions.go)
-	flavor   magitrickle.MtFlavor                 // flavor бэкенда MT (проталкивает rotator после пробы версии)
-	iptRun   func(args ...string) (string, error) // подменяется в тестах
+	mu         sync.Mutex
+	wrapper    bool                                 // в mangle OUTPUT видны чужие MR_*-цепочки (обёртка юзера)
+	mutating   int                                  // глубина окна мутации: SyncHooks в нём молчит (см. beginMutate)
+	exclActive bool                                 // исключения могли остаться в цепочках - синк продолжает вычищать (exclusions.go)
+	flavor     magitrickle.MtFlavor                 // flavor бэкенда MT (проталкивает rotator после пробы версии)
+	iptRun     func(args ...string) (string, error) // подменяется в тестах
 }
 
 func (m *Manager) retry(key string, attempt func() error) error {

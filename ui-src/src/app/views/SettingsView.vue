@@ -14,7 +14,7 @@ import {
   UiSwitch,
 } from '../../components/ui'
 import { api } from '../../api/client'
-import type { IPAllow, LanClient } from '../../api/types'
+import type { IPAllow, LanClient, ManualUpdateInfo } from '../../api/types'
 import { useConfirm } from '../../stores/confirm'
 import { useServerSettings } from '../../stores/settings'
 import { useStatus } from '../../stores/status'
@@ -22,12 +22,13 @@ import { useSystem } from '../../stores/system'
 import { useToast } from '../../stores/toast'
 import { G } from '../glossary'
 import { startRestartWait } from '../restartFlow'
+import { startUpdateWait } from '../updateFlow'
 import { ipValid, lanSubnet24, panelTargetOrigin, subnet24 } from './settingsLogic'
 
 // Настройки панели - паритет легаси-карточки «Настройки» (panel.js 2475-3064)
 const srv = useServerSettings();
 const { state: status } = useStatus();
-const { checkUpdate, upd } = useSystem();
+const { checkUpdate, upd, mawgManualInfo, uploadMawgBinary, applyMawgBinary } = useSystem();
 const { confirm } = useConfirm();
 const { push } = useToast();
 
@@ -68,6 +69,9 @@ onMounted(async () => {
       clients.value = r.clients || [];
     })
     .catch(() => {});
+  void mawgManualInfo().then((m) => {
+    manual.value = m;
+  });
   api<{ manual?: string; effective?: string }>('GET', '/settings/sub-hwid')
     .then((r) => {
       subHwidManual.value = r.manual || '';
@@ -310,6 +314,53 @@ async function checkUpd(): Promise<void> {
       : `обновлений нет: текущая ${r.current}, последняя ${r.latest}`;
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
+  }
+}
+
+// ручная установка бинаря mawg из релиза (повышение и откат): подсказка
+// «какой файл качать» строится по архитектуре роутера, файл проверяется
+// панелью, применение перезапускает панель (updateFlow ждёт возврата)
+const manual = ref<ManualUpdateInfo | null>(null);
+const manualBusy = ref(false);
+const manualWait = ref<ReturnType<typeof startUpdateWait> | null>(null);
+const manualDlgOpen = ref(false);
+const manualWaiting = () => manualWait.value?.state.phase === 'wait';
+const manualHelp = computed(() => {
+  const asset = manual.value?.assetName || 'mawg-linux-<архитектура>';
+  return `Ручная установка любой версии с GitHub: откройте страницу релизов mawg на компьютере, скачайте файл под архитектуру ЭТОГО роутера - ${asset} - и залейте его сюда. Панель проверит бинарь (архитектура, тест-запуск) и перезапустится с ним: так можно и обновиться, и откатиться на прошлую версию, если новая не подошла.`;
+});
+
+async function onManualUpload(e: Event): Promise<void> {
+  const file = (e.target as HTMLInputElement).files?.[0];
+  (e.target as HTMLInputElement).value = '';
+  if (!file || manualBusy.value) return;
+  manualBusy.value = true;
+  try {
+    const r = await uploadMawgBinary(file);
+    if (!r.ok || !r.version) {
+      push(r.error || 'бинарь не прошёл проверку', true);
+      return;
+    }
+    const rel = r.relation || 'same';
+    const what = rel === 'older' ? `ОТКАТ: текущая ${r.current}, загружена ${r.version}` : rel === 'newer' ? `обновление: ${r.current} -> ${r.version}` : `переустановка той же версии (${r.version})`;
+    const ok = await confirm({
+      title: 'Установить бинарь вручную?',
+      text: `${what}. Бинарь уже проверен (архитектура ${r.arch}, тест-запуск прошёл); прежний сохранится рядом как .pre-manual (страховка отката по SSH). Панель перезапустится и откроется сама.`,
+      okLabel: 'Установить',
+    });
+    if (!ok) return;
+    const applied = await applyMawgBinary();
+    if (applied.error) {
+      push(applied.error, true);
+      return;
+    }
+    // ответ ушёл раньше рестарта: ждём возврата панели с новой версией
+    manualWait.value = startUpdateWait(r.current || '', r.version);
+    manualDlgOpen.value = true;
+  } catch (e2) {
+    push(e2 instanceof Error ? e2.message : String(e2), true);
+  } finally {
+    manualBusy.value = false;
   }
 }
 
@@ -589,6 +640,17 @@ async function subHwidClear(): Promise<void> {
       >
         проверить обновления
       </UiButton>
+      <!-- ручная установка бинаря из релиза (повышение и откат); скрытый
+           file-input вместо видимого контрола - как заливка ядер VPN -->
+      <label class="manual-upload">
+        <input
+          type="file"
+          hidden
+          @change="onManualUpload"
+        >
+        <UiButton :busy="manualBusy">загрузить бинарь вручную</UiButton>
+      </label>
+      <span class="manual-help"><UiHelp :text="manualHelp" /></span>
       <UiButton
         v-if="srv.state.data?.authEnabled"
         @click="logout"
@@ -601,6 +663,31 @@ async function subHwidClear(): Promise<void> {
       :text="updInfo"
     />
   </UiCard>
+
+  <!-- ожидание возврата панели после ручной установки бинаря (как бейдж
+       обновления в шапке: спиннер, счётчик, автоперезагрузка) -->
+  <UiDialog
+    v-model:open="manualDlgOpen"
+    title="Установка бинаря"
+    :locked="!!manualWait && manualWaiting()"
+  >
+    <div class="uwait">
+      <span
+        v-if="manualWaiting()"
+        class="uwait-spin"
+      />
+      <span class="uwait-text">{{ manualWait?.state.text }}</span>
+      <span class="uwait-sec">{{ manualWait?.state.seconds }} с</span>
+    </div>
+    <template #footer>
+      <UiButton
+        v-if="manualWait && !manualWaiting()"
+        @click="manualDlgOpen = false"
+      >
+        Закрыть
+      </UiButton>
+    </template>
+  </UiDialog>
 
   <UiDialog
     v-model:open="pwDlg"
@@ -712,5 +799,39 @@ async function subHwidClear(): Promise<void> {
 .perr {
   color: var(--err);
   font-size: 12px;
+}
+</style>
+<style scoped>
+.manual-upload {
+  display: inline-flex;
+  cursor: pointer;
+}
+/* ожидание возврата панели - как у бейджа обновления (UpdateBadge) */
+.uwait {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.uwait-spin {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: manuwait 0.8s linear infinite;
+}
+.uwait-sec {
+  margin-left: auto;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+@keyframes manuwait {
+  to {
+    transform: rotate(360deg);
+  }
 }
 </style>

@@ -2,11 +2,14 @@
 // ответ на 3 минуты, так что частый опрос дешёв).
 import { reactive } from 'vue'
 import { api } from '../api/client'
-import type { CoreDownloadsRes, CoreInfo, EnginesDiagRes, InstallRes, SingboxSourceInfo, SystemCheckRes, UpdateInfo, UploadAnalyzeRes } from '../api/types'
+import type { CoreDownloadsRes, CoreInfo, EnginesDiagRes, InstallRes, ManualUpdateInfo, ManualUploadAnalyze, SingboxSourceInfo, SniqReleases, SniqSettingsRes, SniqStatus, SystemCheckRes, UpdateInfo, UploadAnalyzeRes } from '../api/types'
 
 const state = reactive<{ loaded: boolean; data: SystemCheckRes | null }>({ loaded: false, data: null });
 const cores = reactive<{ loaded: boolean; list: CoreInfo[] }>({ loaded: false, list: [] });
 const upd = reactive<{ info: UpdateInfo | null }>({ info: null });
+// sniq (126-док): статус карточки + последний релиз (кэш на сервере 10 мин
+// не заводили - карточка берёт релиз только для строки «доступно обновление»)
+const sniq = reactive<{ loaded: boolean; status: SniqStatus | null; releases: SniqReleases | null }>({ loaded: false, status: null, releases: null });
 
 let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -29,13 +32,23 @@ export function useSystem() {
       // сеть - держим предыдущее
     }
   }
+  async function refreshSniq(): Promise<void> {
+    try {
+      sniq.status = await api<SniqStatus>('GET', '/sniq/status');
+      sniq.loaded = true;
+    } catch {
+      // сеть - держим предыдущее
+    }
+  }
   function start(intervalMs = 60000) {
     void refresh();
     void refreshCores();
+    void refreshSniq();
     if (timer) return;
     timer = setInterval(() => {
       void refresh();
       void refreshCores();
+      void refreshSniq();
     }, intervalMs);
   }
   function stop() {
@@ -140,5 +153,55 @@ export function useSystem() {
       return null;
     }
   }
-  return { state, cores, upd, refresh, refreshCores, start, stop, checkUpdate, coreSources, install, setSingboxMode, setSingboxCache, corePower, mtRestart, mtRecheck, mtLogLevel, setMtLogLevel, analyzeCoreBinary, applyCoreBinary, coreDownloads, enginesDiag };
+  // sniq (126-док): релизы для строки «доступно обновление»
+  async function sniqReleases(): Promise<SniqReleases | null> {
+    try {
+      sniq.releases = await api<SniqReleases>('GET', '/sniq/releases');
+      return sniq.releases;
+    } catch {
+      return null;
+    }
+  }
+  // ручная установка бинаря mawg (загрузка с ПК: повышение и откат);
+  // фаза проверки локальна и без GitHub
+  async function mawgManualInfo(): Promise<ManualUpdateInfo | null> {
+    try {
+      return await api<ManualUpdateInfo>('GET', '/system/update/manual-info');
+    } catch {
+      return null;
+    }
+  }
+  async function uploadMawgBinary(file: File): Promise<ManualUploadAnalyze> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const r = await fetch('/api/v1/system/update/upload', { method: 'POST', body: form });
+    return (await r.json()) as ManualUploadAnalyze;
+  }
+  async function applyMawgBinary(): Promise<{ ok?: string; from?: string; to?: string; error?: string }> {
+    const r = await fetch('/api/v1/system/update/upload/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    return (await r.json()) as { ok?: string; from?: string; to?: string; error?: string };
+  }
+  // lifecycle демона: start|stop|restart|uninstall (uninstall - полное
+  // удаление: бинарь, init-скрипт, конфиг, адреса из групп)
+  async function sniqPower(action: string): Promise<void> {
+    await api('POST', '/sniq/power', { action });
+    await refreshSniq();
+  }
+  // настройки карточки: адрес/токен/вкл; токен null = не менять
+  async function setSniqSettings(payload: { enabled: boolean; url?: string; token?: string | null }): Promise<SniqSettingsRes> {
+    return api<SniqSettingsRes>('PUT', '/sniq/settings', payload);
+  }
+  // установка из загруженного вручную архива (офлайн-роутер): минуты,
+  // сырой fetch без 90с-таймаута api()
+  async function sniqUpload(file: File): Promise<InstallRes> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const r = await fetch('/api/v1/sniq/upload', { method: 'POST', body: form });
+    return (await r.json()) as InstallRes;
+  }
+  return { state, cores, upd, sniq, refresh, refreshCores, refreshSniq, start, stop, checkUpdate, coreSources, install, setSingboxMode, setSingboxCache, corePower, mtRestart, mtRecheck, mtLogLevel, setMtLogLevel, analyzeCoreBinary, applyCoreBinary, coreDownloads, enginesDiag, sniqReleases, sniqPower, setSniqSettings, sniqUpload, mawgManualInfo, uploadMawgBinary, applyMawgBinary };
 }

@@ -154,6 +154,13 @@ const {
         class="muted rcount"
         title="правил всего/включено"
       >правил: {{ (g.rules || []).length }}/{{ enabledRulesCount(g) }}<template v-if="searchQ"> · <span class="okc">совпадений: {{ groupMatchCount(g, searchQ) }}</span></template></span>
+      <!-- адреса от sniq (126-док): managed-правила скрыты из списка,
+           виден только счётчик -->
+      <span
+        v-if="g.sniqCount"
+        class="muted rcount"
+        title="адресов, выученных SNI-помощником и добавленных в группу синком (до 256, живут сутки после последнего замечания)"
+      >sniq: {{ g.sniqCount }}</span>
       <span class="sp" />
       <!-- импорт/копирование правил группы - иконки в шапке (слово
            владельца 2026-10-14: из ряда правил убрать, svg даст позже) -->

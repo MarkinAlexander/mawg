@@ -22,6 +22,7 @@ import (
 	"mawg/internal/platform/keenetic"
 	"mawg/internal/platform/openwrt"
 	"mawg/internal/rotator"
+	"mawg/internal/sniq"
 	"mawg/internal/store"
 	"mawg/internal/web"
 )
@@ -324,6 +325,12 @@ func main() {
 	srv := web.New(st, engine, backend, mt, version, authenticator)
 	srv.IPGate = auth.NewIPGate(st.AllowedIPList())
 	srv.BindAddr, srv.BindPort = listenAddr, cfgPort
+	// надзор sniq (126-док): поллер рестартует заболевший демон init-скриптом
+	sniqPaths := sniq.PathsFor(plat)
+	engine.SetSniqSupervisor(
+		func(ctx context.Context) error { return sniq.RestartService(sniqPaths, nil) },
+		func() bool { return sniq.Installed(sniqPaths) },
+	)
 	engine.Start(ctx)
 
 	bind := fmt.Sprintf("%s:%d", listenAddr, cfgPort)

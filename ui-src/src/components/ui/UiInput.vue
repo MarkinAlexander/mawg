@@ -11,6 +11,7 @@ const props = withDefaults(
     label?: string
     hint?: string
     tooltip?: string
+    help?: string
     placeholder?: string
     type?: 'text' | 'password' | 'number'
     // шаг степпера для number (стрелки в стиле панели)
@@ -30,6 +31,7 @@ const props = withDefaults(
     step: 1,
     hint: undefined,
     tooltip: undefined,
+    help: undefined,
     placeholder: undefined,
     validator: undefined,
     bare: false,
@@ -140,6 +142,7 @@ function onInput(e: Event) {
     :label="props.label ?? ''"
     :hint="props.hint"
     :tooltip="props.tooltip"
+    :help="props.help"
     :required="props.required"
     :error="error ?? undefined"
   >

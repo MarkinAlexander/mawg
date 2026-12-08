@@ -153,6 +153,44 @@ type CheckInfo struct {
 	Error   string `json:"error,omitempty"`
 }
 
+// AssetSuffix - имя ассета релиза под архитектуру в терминах детекта mawg
+// (singbox.DetectLxArch): mipsle-softfloat -> mipsle и т.д. Релизы собирает
+// CI матрицей mipsle/mips/arm64/arm/386/amd64/riscv64 (build.yml), файлы
+// называют mawg-linux-<suffix>.
+func AssetSuffix(mawgArch string) string {
+	switch mawgArch {
+	case "mipsle-softfloat":
+		return "mipsle"
+	case "mips-softfloat":
+		return "mips"
+	case "arm64":
+		return "arm64"
+	case "armv7":
+		return "arm" // CI собирает goarm=5: работает на всей линейки armv5+
+	case "386":
+		return "386"
+	case "amd64":
+		return "amd64"
+	case "riscv64":
+		return "riscv64"
+	}
+	return ""
+}
+
+// VersionRelation - отношение загруженной версии к текущей для ручной
+// установки: same | newer | older (база без дев-суффиксов, как newer).
+func VersionRelation(current, other string) string {
+	c := verBase(strings.TrimPrefix(strings.TrimSpace(current), "v"))
+	o := verBase(strings.TrimPrefix(strings.TrimSpace(other), "v"))
+	if c == o {
+		return "same"
+	}
+	if newer(c, o) {
+		return "newer"
+	}
+	return "older"
+}
+
 func Check(ctx context.Context, current string) CheckInfo {
 	rel, err := Latest(ctx)
 	if err != nil {
