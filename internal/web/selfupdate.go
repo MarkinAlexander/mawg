@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"mawg/internal/magitrickle"
 	"mawg/internal/platform"
 	"mawg/internal/selfupdate"
 	"mawg/internal/singbox"
@@ -261,6 +262,9 @@ func (s *Server) postMTRestart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// рантайм перезагружен с диска: пропажи после рестарта - усечения,
+	// не удаления пользователя, fight-счётчики начинаем заново (09.12)
+	magitrickle.ResetFightCounters()
 	s.store.LogEvent("settings", "server", "перезапуск MagiTrickle из веб-интерфейса")
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "restarting"})
 }

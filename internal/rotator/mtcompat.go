@@ -151,6 +151,11 @@ func (e *Engine) RetryMTWrite(key string, attempt func() error) error {
 	if err == nil {
 		return nil
 	}
+	// запись сорвалась - MT нездоров, и наблюдения этого окна не могут
+	// свидетельствовать об удалении групп пользователем: fight-счётчики
+	// начинаются заново, иначе шторм сбоев сжигает их и тень сдаёт
+	// живые группы (инцидент 09.12)
+	magitrickle.ResetFightCounters()
 	e.store.LogEvent(key, "magitrickle", "groups save failed: "+err.Error())
 	restarted := e.healMagitrickle(key, 10*time.Minute)
 	if !restarted && !e.waitMagitrickleAlive(2*time.Second) {
@@ -179,8 +184,10 @@ func (e *Engine) applyGroupChanges(key string, mutate func(groups []magitrickle.
 }
 
 // tryApplyGroups - одна попытка массовой записи с каскадными хуками.
+// Окно 150с в кассу с клиентским HTTPWrite: медленный bulk-PUT на mipsle
+// не должен превращаться в «сбой записи» и рестарт демона.
 func (e *Engine) tryApplyGroups(key string, mutate func(groups []magitrickle.Group) bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	err := e.mt.MutateGroups(ctx, mutate)
 	if err == nil {
@@ -225,6 +232,10 @@ func (e *Engine) healMagitrickle(key string, cooldown time.Duration) bool {
 		e.store.LogEvent(key, "magitrickle", "автоперезапуск не удался: "+err.Error())
 		return false
 	}
+	// рестарт перезагружает рантайм с диска: пропажи групп сразу после
+	// него - артефакты усечения, fight-счётчики через рестарты не копим
+	// (инцидент 09.12: шторм рестартов сжёг счётчики, тень отдала 12 групп)
+	magitrickle.ResetFightCounters()
 	e.store.LogEvent(key, "magitrickle", "автоперезапуск после сбоя сохранения")
 	return true
 }

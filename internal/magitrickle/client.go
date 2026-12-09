@@ -38,10 +38,15 @@ type Group struct {
 }
 
 type Client struct {
-	BaseURL     string
-	HTTP        *http.Client
+	BaseURL string
+	HTTP    *http.Client
+	// HTTPWrite - клиент для мутаций: пересборка iptables всего списка
+	// групп на softfloat-MIPS занимает десятки секунд, 30с-обрезка убивала
+	// демона посреди сохранения и запускала шторм рестартов (инцидент
+	// 09.12). nil = писать через HTTP.
+	HTTPWrite   *http.Client
 	BeforeWrite func()
-	AfterWrite func()
+	AfterWrite  func()
 }
 
 // ServiceGroupName - группа управляется mawg/форком, а не пользователем:
@@ -119,8 +124,9 @@ func GroupsPriorityOrder(groups []Group) []Group {
 
 func New(baseURL string) *Client {
 	return &Client{
-		BaseURL: baseURL,
-		HTTP:    &http.Client{Timeout: 30 * time.Second},
+		BaseURL:    baseURL,
+		HTTP:       &http.Client{Timeout: 30 * time.Second},
+		HTTPWrite:  &http.Client{Timeout: 120 * time.Second},
 	}
 }
 
@@ -165,7 +171,11 @@ func (c *Client) call(ctx context.Context, method, path string, body any, out an
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.HTTP.Do(req)
+	httpc := c.HTTP
+	if c.HTTPWrite != nil && method != http.MethodGet {
+		httpc = c.HTTPWrite
+	}
+	resp, err := httpc.Do(req)
 	if err != nil {
 		return err
 	}
@@ -337,6 +347,13 @@ var (
 	// shadow - сорванный массовый PUT главный враг групп.
 	PreSave      func()
 	restoredOnce map[string]int
+	// pendingFights: группы, спасённые в текущем цикле transformGroups.
+	// fight-счётчик растёт только если цикл ДОШЁЛ ДО КОНЦА - запись
+	// прошла и проверочное чтение сошлось. Спасение, за которым последовал
+	// сбой (усечённое чтение, таймаут PUT), - не свидетельство удаления,
+	// и в шторме 09.12 такие незавершённые циклы трижды «спасали» одни и
+	// те же группы, сжигая счётчик: тень отдала 12 групп как удалённые.
+	pendingFights []string
 )
 
 // ShadowGroups - копия теневого списка групп (без HTTP): обновляется
@@ -354,6 +371,7 @@ func SetShadowStorage(load func() []Group, save func([]Group)) {
 	LoadShadow = load
 	SaveShadow = save
 	restoredOnce = map[string]int{}
+	pendingFights = nil
 	if load == nil {
 		// сброс хранилища (тесты): тень обнуляем вместе с ним, иначе
 		// состояние предыдущего теста воскресает в рантайме следующего
@@ -430,8 +448,11 @@ func repairFromShadow(groups []Group) ([]Group, bool) {
 		// клиент без SetShadowStorage (тесты/встраивание): карта не инициализирована
 		restoredOnce = map[string]int{}
 	}
+	// счётчик засчитывается не здесь, а в transformGroups по факту
+	// верифицированной записи (см. pendingFights)
+	pendingFights = pendingFights[:0]
 	for _, g := range lost {
-		restoredOnce[g.ID]++
+		pendingFights = append(pendingFights, g.ID)
 	}
 	if OnRepair != nil {
 		ids := make([]string, 0, len(lost))
@@ -481,6 +502,18 @@ func dropFought(have map[string]bool) {
 	}
 }
 
+// ResetFightCounters обнуляет память «спасённых» групп. Рестарт MT
+// перезагружает рантайм с диска: пропажи групп сразу после него - артефакт
+// усечённого конфига, а не воля пользователя, и копить fight через
+// рестарт нельзя (инцидент 09.12: каскад рестартов за 10 минут сжёг
+// счётчики, dropFought отдал тени 12 групп как «удалённые»).
+func ResetFightCounters() {
+	groupsMu.Lock()
+	defer groupsMu.Unlock()
+	restoredOnce = map[string]int{}
+	pendingFights = nil
+}
+
 func (c *Client) MutateGroups(ctx context.Context, mutate func(groups []Group) bool) error {
 	return c.transformGroups(ctx, func(groups []Group) ([]Group, bool) {
 		return groups, mutate(groups)
@@ -524,7 +557,10 @@ func (c *Client) transformGroups(ctx context.Context, transform func([]Group) ([
 			afterWrite()
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	// окно покрывает медленный bulk-PUT (перезапись iptables на mipsle
+	// длится десятками секунд) и проверочное чтение за ним; 60с резали
+	// здоровые сохранения и провоцировали рестарт-шторм (инцидент 09.12)
+	ctx, cancel := context.WithTimeout(ctx, 150*time.Second)
 	defer cancel()
 	groups, err := c.GroupsWithRules(ctx)
 	if err != nil {
@@ -572,6 +608,12 @@ func (c *Client) transformGroups(ctx context.Context, transform func([]Group) ([
 	// безыдейной записью на коротких списках (1-2 группы) превращала
 	// группу в «потерянную» при следующем transformGroups и восстанавливала
 	// её призрака-дубль
+	// fight засчитывается только здесь - цикл спасения дошёл до конца;
+	// следующая пропажа после такого цикла уже похожа на удаление
+	for _, id := range pendingFights {
+		restoredOnce[id]++
+	}
+	pendingFights = nil
 	updateShadowLocked(check)
 	return nil
 }

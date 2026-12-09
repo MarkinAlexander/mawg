@@ -1,9 +1,11 @@
 package rotator
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -209,5 +211,129 @@ func TestProbeReRunsOnVersionChange(t *testing.T) {
 	}
 	if st.MTGlitchy() {
 		t.Fatal("липкий флаг не снят после обновления MT")
+	}
+}
+
+// шторм 09.12 на проде: MT усекал рантайм и валил сохранения, каждый
+// цикл «сбой записи -> рестарт -> ремонт из тени» прожигал fight-счётчик,
+// и на третьем круге тень сдала 12 групп как удалённые пользователем.
+// Счётчики выживают только через здоровые окна - шторм их не копит.
+func TestStormCyclesDoNotBurnShadow(t *testing.T) {
+	magitrickle.SetShadowStorage(nil, nil)
+	var restarts atomic.Int32
+	var failPut atomic.Bool
+	full := []magitrickle.Group{
+		{ID: "g1", Name: "a", Enable: true},
+		{ID: "g2", Name: "b", Enable: true},
+		{ID: "g3", Name: "c", Enable: true},
+		{ID: "g4", Name: "d", Enable: true},
+	}
+	var mu sync.Mutex
+	state := append([]magitrickle.Group(nil), full...)
+	mt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/groups":
+			json.NewEncoder(w).Encode(map[string]any{"groups": state})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/groups":
+			if failPut.CompareAndSwap(true, false) {
+				w.WriteHeader(500)
+				return
+			}
+			var req struct {
+				Groups []magitrickle.Group `json:"groups"`
+			}
+			json.NewDecoder(r.Body).Decode(&req)
+			state = req.Groups
+			w.WriteHeader(200)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(mt.Close)
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb := &restartCountingBackend{Fake: fake.New(), restarts: &restarts}
+	e := New(st, rb, magitrickle.New(mt.URL))
+	e.mtRestarts = nil
+
+	// посев тени на здоровом MT
+	if err := e.applyGroupChanges("test", func(groups []magitrickle.Group) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	// три круга шторма: усечение рантайма + сорванный первый PUT
+	for cycle := 1; cycle <= 3; cycle++ {
+		mu.Lock()
+		state = state[len(state)-1:]
+		mu.Unlock()
+		failPut.Store(true)
+		if err := e.applyGroupChanges("test", func(groups []magitrickle.Group) bool { return false }); err != nil {
+			t.Fatalf("цикл %d: ретрай не спас запись: %v", cycle, err)
+		}
+		mu.Lock()
+		if len(state) != 4 {
+			mu.Unlock()
+			t.Fatalf("цикл %d: рантайм %d групп, want 4 - тень сдала группы в шторме", cycle, len(state))
+		}
+		mu.Unlock()
+	}
+	if got := len(magitrickle.ShadowGroups()); got != 4 {
+		t.Fatalf("тень после шторма: %d групп, want 4", got)
+	}
+}
+
+// чистые окна по-прежнему копят fight: дважды подтверждённое исчезновение
+// группы (удаление в нативном UI MT) уважается и в тень не возвращается
+func TestCleanCyclesStillAccumulateFight(t *testing.T) {
+	magitrickle.SetShadowStorage(nil, nil)
+	var mu sync.Mutex
+	state := []magitrickle.Group{
+		{ID: "g1", Name: "a", Enable: true},
+		{ID: "g2", Name: "b", Enable: true},
+		{ID: "g3", Name: "c", Enable: true},
+		{ID: "g4", Name: "d", Enable: true},
+	}
+	mt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/groups":
+			json.NewEncoder(w).Encode(map[string]any{"groups": state})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/groups":
+			var req struct {
+				Groups []magitrickle.Group `json:"groups"`
+			}
+			json.NewDecoder(r.Body).Decode(&req)
+			state = req.Groups
+			w.WriteHeader(200)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(mt.Close)
+	c := magitrickle.New(mt.URL)
+	if err := c.MutateGroups(context.Background(), func(groups []magitrickle.Group) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	for round := 1; round <= 3; round++ {
+		mu.Lock()
+		var kept []magitrickle.Group
+		for _, g := range state {
+			if g.ID != "g2" {
+				kept = append(kept, g)
+			}
+		}
+		state = kept
+		mu.Unlock()
+		if err := c.MutateGroups(context.Background(), func(groups []magitrickle.Group) bool { return false }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := len(magitrickle.ShadowGroups()); got != 3 {
+		t.Fatalf("тень %d групп, want 3 - нативное удаление не уважено", got)
 	}
 }

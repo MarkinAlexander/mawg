@@ -201,6 +201,8 @@ func (s *Server) mtRestore(w http.ResponseWriter, r *http.Request) {
 			writeErrCode(w, http.StatusBadGateway, err)
 			return
 		}
+		// после рестарта рантайм идёт с диска: fight-счётчики заново (09.12)
+		magitrickle.ResetFightCounters()
 		s.store.LogEvent("magitrickle", "restore", "конфиг MT восстановлен из "+req.File+", демон перезапущен")
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	case strings.HasPrefix(req.File, "mawg-full-"):
