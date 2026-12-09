@@ -102,6 +102,7 @@ export interface MtGroupsRes {
   sources: boolean // MT понимает sources (форк rev3+)
   backendFlavor?: string // семейство бэкенда MT: mawg-c | mawg-dev | upstream
   localOnlyCapable?: boolean // MT понимает localOnly (форк rev23+): «вся локалка» не захватывает роутера
+  orderPriority?: boolean // порядок групп = приоритет (форк rev25+): верхняя выигрывает пересечения адресов
   // черновик записей (114-док): включён - каждое действие сразу пишется в MT
   autoSave?: boolean
   draft?: MtDraft // состояние черновика записей; бэкенд шлёт всегда объектом

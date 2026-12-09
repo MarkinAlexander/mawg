@@ -325,6 +325,9 @@ func main() {
 	srv := web.New(st, engine, backend, mt, version, authenticator)
 	srv.IPGate = auth.NewIPGate(st.AllowedIPList())
 	srv.BindAddr, srv.BindPort = listenAddr, cfgPort
+	// лестница приоритетов групп (форк rev25+): записи списка в MT
+	// пересортируются клиентом только когда форк умеет порядок-приоритет
+	magitrickle.OrderPriorityActive = func() bool { return srv.MtOrderPriorityCapable(ctx) }
 	// надзор sniq (126-док): поллер рестартует заболевший демон init-скриптом
 	sniqPaths := sniq.PathsFor(plat)
 	engine.SetSniqSupervisor(
@@ -339,6 +342,7 @@ func main() {
 	go srv.RestoreEngine()
 	go srv.SubUpdateLoop(ctx)
 	go srv.EngineConfigRotateLoop(ctx)
+	go srv.MtGroupOrderLoop(ctx)
 	go func() {
 		<-ctx.Done()
 		httpServer.Close()

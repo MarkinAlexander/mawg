@@ -157,6 +157,30 @@ func (s *Server) mtDnsZonesCapable(ctx context.Context) bool {
 	return magitrickle.DnsZonesSupported(magitrickle.ConfigVersion(data))
 }
 
+// mtOrderPriorityCapable - форк делает порядок групп приоритетом
+// (rev25+: терминальный RETURN после MARK, порядок джампов = конфиг).
+// Порядок тот же, что у localOnly (фолбэк на configVersion дискового
+// конфига). Только при этом mawg поднимает устройства/служебные наверх:
+// на старых ревизиях выигрывает нижняя группа, и подъём сломал бы
+// устройство-целиком и DNS-каскад.
+func (s *Server) mtOrderPriorityCapable(ctx context.Context) bool {
+	if v, err := s.mtClient().GetVersion(ctx); err == nil && v != "" {
+		return magitrickle.OrderPrioritySupported(v)
+	}
+	if s.backend == nil {
+		return false
+	}
+	path := s.backend.MTConfigPath()
+	if path == "" {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return magitrickle.OrderPrioritySupported(magitrickle.ConfigVersion(data))
+}
+
 // mtRealVersion - версия РАБОТАЮЩЕГО бинаря MagiTrickle, а не opkg-пакета:
 // наш форк ставится поверх апстримного пакета, и «0.8.2-1» ничего не
 // говорит о ревизии. Порядок: живой GET /api/v1/version (форк rev5+),

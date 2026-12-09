@@ -183,3 +183,20 @@ func LocalOnlySupported(version string) bool {
 	n, err := strconv.Atoi(m[1])
 	return err == nil && n >= localOnlyRevMin
 }
+
+const orderPriorityRevMin = 25 // rev25: терминальный RETURN - порядок групп = приоритет
+
+// OrderPrioritySupported: rev25+ делают матч группы терминальным
+// (RETURN после MARK) и держат порядок джампов равным порядку конфига -
+// верхняя группа списка выигрывает пересечения адресов (Cloudflare и
+// др.), ре-инабл группы больше не уводит её в конец. Только на rev25+
+// mawg поднимает служебные группы наверх списка: на старых ревизиях
+// выигрывает нижняя, и подъём сломал бы DNS-каскад.
+func OrderPrioritySupported(version string) bool {
+	m := revRe.FindStringSubmatch(version)
+	if m == nil {
+		return false
+	}
+	n, err := strconv.Atoi(m[1])
+	return err == nil && n >= orderPriorityRevMin
+}

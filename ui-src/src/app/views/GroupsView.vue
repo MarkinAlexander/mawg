@@ -317,6 +317,11 @@ onMounted(openFromLink);
 
     <!-- тумблеры сокрытия выключенного, поиск, список групп и диалоги
          импорта/копирования правил (80-док, 44-дока) -->
+    <UiHint
+      v-if="state.orderPriority"
+      class="ordhint"
+      text="Порядок групп — это приоритет: если адрес подходит нескольким группам (Cloudflare и другие общие CDN), трафик забирает верхняя. Устройства «целиком через пул» и служебные группы DNS держатся выше остальных и в перетаскивании не нуждаются."
+    />
     <GroupsList />
 
     <UiDialog
@@ -433,6 +438,9 @@ onMounted(openFromLink);
 }
 .cyshint {
   margin-top: 4px;
+}
+.ordhint {
+  margin-top: 10px;
 }
 .mtnote {
   margin-top: 6px;

@@ -148,6 +148,38 @@ func TestSniqWorkerLearnsAndSyncs(t *testing.T) {
 	}
 }
 
+// кейс владельца 09.12: правило выключили - выученный по нему адрес
+// должен уйти из группы следующим тиком ( окно антиспама надо перевести),
+// а не суточным age-out
+func TestSniqWorkerRuleDisabledDropsAddress(t *testing.T) {
+	sniqURL, mtURL, state, _ := sniqStands(t)
+	w, _ := newTestSniqWorker(t, sniqURL, mtURL)
+	ctx := context.Background()
+
+	w.tick(ctx)
+	if got := managedRules((*state)[0]); len(got) != 1 || got[0] != "1.2.3.4/32" {
+		t.Fatalf("выучено и записано: %v", got)
+	}
+
+	// выключаем единственное доменное правило группы (regex вне stdlib
+	// в матчинге не участвует) - матчер пустеет
+	(*state)[0].Rules[0].Enable = false
+	// окно антиспама: переводишь часы за 2 минуты
+	base := time.Now()
+	w.mu.Lock()
+	w.now = func() time.Time { return base.Add(sniqSyncMinInterval + time.Second) }
+	w.mu.Unlock()
+
+	w.tick(ctx)
+
+	if got := managedRules((*state)[0]); len(got) != 0 {
+		t.Fatalf("выключенное правило: адреса должны сняться, остались %v", got)
+	}
+	if snap := w.learned.Snapshot(); len(snap["g1"]) != 0 {
+		t.Fatalf("выученное должно опустеть: %v", snap)
+	}
+}
+
 func TestSniqWorkerSickSupervision(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)

@@ -15,6 +15,7 @@ interface GroupsState {
   backendFlavor: string // семейство бэкенда MT (107-док): mawg-c | mawg-dev | upstream
   sourcesCapable: boolean
   localOnlyCapable: boolean // rev23+: OUTPUT-прыжок условный, «вся локалка» не захватывает роутера
+  orderPriority: boolean // rev25+: порядок групп = приоритет, верхняя выигрывает пересечения адресов
   duplicates: Record<string, DupInfo[]>
   ifaces: MtIface[] // селекты интерфейсов (легаси MT_IFACES, опрос 60с)
   cycles: PolicyCycles | null // гистерезис политик (легаси loadPolicyCycles)
@@ -41,6 +42,7 @@ const state = reactive<GroupsState>({
   backendFlavor: '',
   sourcesCapable: true,
   localOnlyCapable: false,
+  orderPriority: false,
   duplicates: {},
   ifaces: [],
   cycles: null,
@@ -97,6 +99,7 @@ export function useGroups() {
       state.backendFlavor = r.backendFlavor || '';
       state.sourcesCapable = r.sources !== false;
       state.localOnlyCapable = !!r.localOnlyCapable;
+      state.orderPriority = !!r.orderPriority;
       // 114-док: режим автосохранения и черновик приходят вместе с группами;
       // до кэш-проверки списка - смена черновика без смены групп тоже видна.
       // Поля нет (переходный старый бэкенд) - не затираем draft, полученный

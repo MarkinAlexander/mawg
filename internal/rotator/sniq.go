@@ -213,6 +213,7 @@ func (w *sniqWorker) poll(ctx context.Context) {
 		matcher *sniq.Matcher
 	}
 	var targets []target
+	matchers := make(map[string]*sniq.Matcher, len(groups))
 	for _, g := range groups {
 		if cascade.SniqSkipGroup(g.Name) {
 			continue
@@ -223,6 +224,7 @@ func (w *sniqWorker) poll(ctx context.Context) {
 			continue
 		}
 		targets = append(targets, target{id: g.ID, matcher: m})
+		matchers[g.ID] = m
 	}
 	w.mu.Lock()
 	if dump.Full || !haveCursor {
@@ -231,10 +233,14 @@ func (w *sniqWorker) poll(ctx context.Context) {
 	for _, e := range dump.Entries {
 		for _, t := range targets {
 			if t.matcher.Match(e.Name) {
-				w.learned.Observe(t.id, e.CIDR, e.LastSeen)
+				w.learned.Observe(t.id, e.CIDR, e.Name, e.LastSeen)
 			}
 		}
 	}
+	// ревалидация против живых правил (кейс 09.12: выключенное правило
+	// оставляло адреса в группе до суток - имя не сверялось ни с чем);
+	// до Expire: снятое ревалидацией не должно переживать age-out
+	w.learned.Revalidate(matchers)
 	w.seq, w.epoch, w.haveCursor = dump.Seq, dump.Epoch, true
 	w.mu.Unlock()
 

@@ -41,7 +41,80 @@ type Client struct {
 	BaseURL     string
 	HTTP        *http.Client
 	BeforeWrite func()
-	AfterWrite  func()
+	AfterWrite func()
+}
+
+// ServiceGroupName - группа управляется mawg/форком, а не пользователем:
+// путь зонного DNS (dnszone-*, включая dnszone-included-* самого форка),
+// туннель общего DNS-каскада или каскадная «Служебная: ». Единый
+// предикат для панели (детект дублей, скрытие из редактирования) и для
+// лестницы приоритетов порядка групп.
+func ServiceGroupName(name string) bool {
+	return strings.HasPrefix(name, "dnszone-") || name == "dns-tunnel" || strings.HasPrefix(name, "Служебная: ")
+}
+
+// DeviceGroupOf - группа «устройство целиком через пул»: источники +
+// включённое правило 0.0.0.0/0 (src-гвард ограничивает действие своими
+// устройствами, назначение - весь интернет).
+func DeviceGroupOf(g Group) bool {
+	if len(g.Sources) == 0 {
+		return false
+	}
+	for _, r := range g.Rules {
+		if r.Type == "subnet" && r.Rule == "0.0.0.0/0" && r.Enable {
+			return true
+		}
+	}
+	return false
+}
+
+// OrderPriorityActive - включает лестницу приоритетов при каждой записи
+// списка групп в MT (форк rev25+: терминальный RETURN, верхняя группа
+// выигрывает пересечения адресов). Порядок: устройства целиком (самый
+// конкретный интент, src-гвард не трогает чужой трафик) → служебные
+// (DNS-инфраструктура обязана стоять выше пользовательских подсетей,
+// иначе адрес DNS-сервера внутри чужой /12 уведёт каскад мимо туннеля) →
+// обычные группы в порядке пользователя. На rev24- и апстриме выигрывает
+// НИЖНЯЯ группа: там лестницу не включать - устройство «последним, чтобы
+// побеждать» и служебные «в конце» продолжают работать как задумано.
+// Устанавливает сервер после детекта ревизии; nil/false = порядок не
+// трогаем. Подмена в тестах.
+var OrderPriorityActive func() bool
+
+// GroupsPriorityOrder - стабильная пересортировка списка по лестнице
+// приоритетов rev25+ (см. OrderPriorityActive); относительный порядок
+// внутри ступени сохраняется. Уже упорядоченный список возвращается как
+// есть (та же ссылка).
+func GroupsPriorityOrder(groups []Group) []Group {
+	tier := func(g Group) int {
+		switch {
+		case DeviceGroupOf(g):
+			return 0
+		case ServiceGroupName(g.Name):
+			return 1
+		default:
+			return 2
+		}
+	}
+	// быстрый выход: ступени не убывают по списку - перестановок нет
+	ordered := true
+	for i := 1; i < len(groups) && ordered; i++ {
+		if tier(groups[i-1]) > tier(groups[i]) {
+			ordered = false
+		}
+	}
+	if ordered {
+		return groups
+	}
+	out := make([]Group, 0, len(groups))
+	for t := 0; t < 3; t++ {
+		for _, g := range groups {
+			if tier(g) == t {
+				out = append(out, g)
+			}
+		}
+	}
+	return out
 }
 
 func New(baseURL string) *Client {
@@ -204,6 +277,12 @@ func (c *Client) UpdateGroup(ctx context.Context, g Group, save bool) error {
 }
 
 func (c *Client) UpdateGroups(ctx context.Context, groups []Group, save bool) error {
+	// лестница приоритетов (rev25+) - на каждой записи списка, какой бы
+	// путь её ни вызвал (правка панели, ре-порядок, черновик, бэкап,
+	// ремонт из тени): порядок в MT и есть приоритет маршрутизации
+	if OrderPriorityActive != nil && OrderPriorityActive() {
+		groups = GroupsPriorityOrder(groups)
+	}
 	body := struct {
 		Groups []Group `json:"groups"`
 	}{Groups: groups}

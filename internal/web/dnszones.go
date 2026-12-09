@@ -33,9 +33,10 @@ const dnsZoneGroupPrefix = "dnszone-"
 // путь зонного DNS, туннель общего DNS-каскада или каскад. В детекте
 // межгрупповых дублей не участвует - «разобрать» такой дубль руками
 // нельзя, а адрес корп-DNS закономерно живёт и в пути зоны, и в общем
-// списке (живые жалобы: треугольник на обеих группах).
+// списке (живые жалобы: треугольник на обеих группах). Предикат живёт в
+// пакете клиента - он же строит лестницу приоритетов порядка групп.
 func isServiceGroup(name string) bool {
-	return strings.HasPrefix(name, dnsZoneGroupPrefix) || name == "dns-tunnel" || strings.HasPrefix(name, "Служебная: ")
+	return magitrickle.ServiceGroupName(name)
 }
 
 // maxDnsZones - потолок таблицы (форк держит тот же).
