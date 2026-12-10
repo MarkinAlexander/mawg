@@ -22,7 +22,7 @@ const secrets = useSecrets();
 const groups = useGroups();
 const { state } = groups;
 const {
-  openMt, searchQ, armed, dragCtx, dropMark, rowKey, isDragRow,
+  openMt, searchQ, armed, dragCtx, rowKey, isDragRow,
   onDragStart, onDragOver, onDragLeave, onDrop, onDragEnd,
   devPoolOf, goPool, run, ruleRows, onDetToggle,
   er, editRule, saveRule, cancelRule,
@@ -35,12 +35,12 @@ const {
   <div
     :data-gid="g.id"
     class="mtgroup"
-    :class="{ block: g.interface === 'blackhole', dragging: dragCtx?.scope === 'groups' && dragCtx?.id === g.id, 'drop-before': dropMark?.id === g.id && dropMark?.before === true, 'drop-after': dropMark?.id === g.id && dropMark?.before === false, draftmark: state.draft.groupIds?.includes(g.id) }"
+    :class="{ block: g.interface === 'blackhole', dragging: dragCtx?.scope === 'groups' && dragCtx?.id === g.id, draftmark: state.draft.groupIds?.includes(g.id) }"
     :style="{ '--gcol': g.color || '#4a9eff' }"
     :draggable="isDragRow('groups', g.id)"
     @dragstart="onDragStart($event, 'groups', g.id)"
     @dragover="onDragOver($event, 'groups', g.id)"
-    @dragleave="onDragLeave(g.id)"
+    @dragleave="onDragLeave"
     @drop="onDrop($event, 'groups', g.id)"
     @dragend="onDragEnd"
   >
@@ -327,11 +327,11 @@ const {
             </tr>
             <tr
               v-else
-              :class="{ dimmed: !rl.enable || !g.enable, dragging: dragCtx?.scope === 'rules:' + g.id && dragCtx?.id === rl.id, 'drop-before': dropMark?.id === rl.id && dropMark?.before === true, 'drop-after': dropMark?.id === rl.id && dropMark?.before === false, draftmark: state.draft.ruleIds?.includes(g.id + '/' + rl.id) }"
+              :class="{ dimmed: !rl.enable || !g.enable, dragging: dragCtx?.scope === 'rules:' + g.id && dragCtx?.id === rl.id, draftmark: state.draft.ruleIds?.includes(g.id + '/' + rl.id) }"
               :draggable="isDragRow('rules:' + g.id, rl.id)"
-              @dragstart="onDragStart($event, 'rules:' + g.id, rl.id)"
+              @dragstart.stop="onDragStart($event, 'rules:' + g.id, rl.id)"
               @dragover="onDragOver($event, 'rules:' + g.id, rl.id)"
-              @dragleave="onDragLeave(rl.id)"
+              @dragleave="onDragLeave"
               @drop="onDrop($event, 'rules:' + g.id, rl.id)"
               @dragend="onDragEnd"
             >
@@ -587,20 +587,11 @@ tr.dimmed td,
 tr.dragging {
   opacity: 0.4;
 }
-.drop-before {
+[data-drop='before'] {
   box-shadow: inset 0 2px 0 var(--accent);
 }
-tr.drop-before td {
-  border-top: 2px solid var(--accent);
-}
-tr.drop-after td {
-  border-bottom: 2px solid var(--accent);
-}
-.mtgroup.drop-before {
-  border-top: 2px solid var(--accent);
-}
-.mtgroup.drop-after {
-  border-bottom: 2px solid var(--accent);
+[data-drop='after'] {
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 .erwrap {
   display: flex;
@@ -683,17 +674,7 @@ tr.drop-after td {
   .ername {
     width: 100%;
   }
-  /* границы drop-индикации - на саму карточку (td-границы на flex не видны) */
-  tr.drop-before td,
-  tr.drop-after td {
-    border: none;
-  }
-  tr.drop-before {
-    box-shadow: inset 0 2px 0 var(--accent);
-  }
-  tr.drop-after {
-    box-shadow: inset 0 -2px 0 var(--accent);
-  }
+
   /* «правил нет» - блоком */
   .rules tr td[colspan] {
     display: block;
