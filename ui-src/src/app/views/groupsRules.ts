@@ -333,7 +333,12 @@ export function useGroupsList(openMt: Ref<Set<string>>) {
   // DnD порядка групп и правил (легаси attachDnD 1284)
   const armed = ref(''); // «scope:id» строки, чей grip нажат
   const dragCtx = ref<{ scope: string; id: string } | null>(null);
-  const dropMark = ref<{ id: string; before: boolean } | null>(null);
+  let dropMark: { el: HTMLElement; before: boolean } | null = null;
+
+  function clearDropMark(): void {
+    dropMark?.el.removeAttribute('data-drop');
+    dropMark = null;
+  }
 
   function rowKey(scope: string, id: string): string {
     return scope + ':' + id;
@@ -358,17 +363,23 @@ export function useGroupsList(openMt: Ref<Set<string>>) {
     const d = dragCtx.value;
     if (!d || d.scope !== scope || d.id === id) return;
     e.preventDefault();
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    dropMark.value = { id, before: isBeforeHalf(rect, e.clientY) };
+    const el = e.currentTarget as HTMLElement;
+    const before = isBeforeHalf(el.getBoundingClientRect(), e.clientY);
+    if (dropMark?.el === el && dropMark.before === before) return;
+    if (dropMark?.el !== el) clearDropMark();
+    dropMark = { el, before };
+    el.dataset.drop = before ? 'before' : 'after';
   }
-  function onDragLeave(id: string): void {
-    if (dropMark.value?.id === id) dropMark.value = null;
+  function onDragLeave(e: DragEvent): void {
+    const el = dropMark?.el;
+    if (el !== e.currentTarget || (e.relatedTarget instanceof Node && el.contains(e.relatedTarget))) return;
+    clearDropMark();
   }
   async function onDrop(e: DragEvent, scope: string, id: string): Promise<void> {
     const d = dragCtx.value;
-    const mark = dropMark.value;
-    dropMark.value = null;
-    if (!d || d.scope !== scope || d.id === id || !mark || mark.id !== id) return;
+    const mark = dropMark;
+    if (!d || d.scope !== scope || d.id === id || !mark || mark.el !== e.currentTarget) return;
+    clearDropMark();
     e.preventDefault();
     if (scope === 'groups') {
       const list = state.groups.map((g) => g.id);
@@ -385,8 +396,9 @@ export function useGroupsList(openMt: Ref<Set<string>>) {
     }
   }
   function onDragEnd(): void {
+    if (!dragCtx.value) return;
     dragCtx.value = null;
-    dropMark.value = null;
+    clearDropMark();
     armed.value = '';
     void groups.setEditing(-1);
   }
@@ -543,7 +555,7 @@ export function useGroupsList(openMt: Ref<Set<string>>) {
     visible, offGroupsCount, offRulesCount,
     hideOffGroupsFlag, hideOffRulesFlag, setHideOffGroups, setHideOffRules,
     listBox, onFocusin, onFocusout,
-    armed, dragCtx, dropMark, rowKey, isDragRow,
+    armed, dragCtx, rowKey, isDragRow,
     onDragStart, onDragOver, onDragLeave, onDrop, onDragEnd,
     devPoolOf, goPool, run,
     delGroup, bulkBusy, bulkRules,
