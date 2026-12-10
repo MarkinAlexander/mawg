@@ -329,7 +329,7 @@ const {
               v-else
               :class="{ dimmed: !rl.enable || !g.enable, dragging: dragCtx?.scope === 'rules:' + g.id && dragCtx?.id === rl.id, draftmark: state.draft.ruleIds?.includes(g.id + '/' + rl.id) }"
               :draggable="isDragRow('rules:' + g.id, rl.id)"
-              @dragstart="onDragStart($event, 'rules:' + g.id, rl.id)"
+              @dragstart.stop="onDragStart($event, 'rules:' + g.id, rl.id)"
               @dragover="onDragOver($event, 'rules:' + g.id, rl.id)"
               @dragleave="onDragLeave"
               @drop="onDrop($event, 'rules:' + g.id, rl.id)"

@@ -295,7 +295,10 @@ describe('GroupsView - список групп', () => {
     const { w, f } = await makeView();
     const rows = block(w, 'g1').findAll('tbody tr');
     await rows[0].find('.grip').trigger('pointerdown');
-    await rows[0].trigger('dragstart');
+    const start = new Event('dragstart', { bubbles: true, cancelable: true });
+    rows[0].element.dispatchEvent(start);
+    expect(start.defaultPrevented).toBe(false);
+    await nextTick();
     await rows[1].trigger('dragover', { clientY: 10 }); // rect нулевой в jsdom: >0 = «после»
     await rows[1].trigger('drop', { clientY: 10 });
     await vi.waitFor(() => {
@@ -318,6 +321,21 @@ describe('GroupsView - список групп', () => {
       expect(JSON.parse(post![1]!.body as string)).toEqual({ ids: ['g2', 'g1', 'g3', 'g4'] });
     });
     w.unmount();
+  });
+
+  it('DnD групп: уход со страницы без dragend снимает блокировку и подсветку', async () => {
+    const { w } = await makeView();
+    const source = block(w, 'g1');
+    const target = block(w, 'g2');
+    await source.find('.grip').trigger('pointerdown');
+    await source.trigger('dragstart');
+    await target.trigger('dragover', { clientY: 10 });
+    expect(useGroups().state.editing).toBe(1);
+    expect(target.attributes('data-drop')).toBe('after');
+
+    w.unmount();
+    expect(useGroups().state.editing).toBe(0);
+    expect(target.attributes('data-drop')).toBeUndefined();
   });
 
   it('DnD групп: наведение не перерисовывает карточки, drop внутри раскрытой группы сохраняет порядок', async () => {

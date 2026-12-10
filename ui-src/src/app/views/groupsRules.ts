@@ -2,7 +2,7 @@
 // обработчики, вынесенные из GroupsView.vue (создание/пресеты, исключения,
 // гистерезис, список групп с поиском/DnD/правками). Чистые функции без
 // состояния - в groupsLogic.ts; здесь - то, что держит refs/store/watch.
-import { computed, nextTick, reactive, ref, watch, type InjectionKey, type Ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError } from '../../api/client'
 import { dropIndex, isBeforeHalf, reorder } from '../../components/ui/dnd'
@@ -402,6 +402,7 @@ export function useGroupsList(openMt: Ref<Set<string>>) {
     armed.value = '';
     void groups.setEditing(-1);
   }
+  onBeforeUnmount(onDragEnd);
 
   async function delGroup(g: GroupView): Promise<void> {
     const ok = await confirm({
