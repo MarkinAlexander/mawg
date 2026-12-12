@@ -105,7 +105,7 @@ async function reloadRelay(): Promise<void> {
   try {
     const st = await api<RelayStatusRes>('GET', '/relay/status');
     relay.value = st;
-    const mine = (st.listeners || []).find((l) => l.group === props.groupId);
+    const mine = (st.groups || []).find((g) => g.groupId === props.groupId);
     listenerUp.value = !!mine && st.running;
   } catch {
     // статус справочный: ошибка опроса не мешает редактировать правила
@@ -247,9 +247,9 @@ async function save(): Promise<void> {
     </div>
     <div class="status">
       <template v-if="listenerUp">
-        listener: работает · активно {{ (relay.listeners || []).find((l) => l.group === groupId)?.active ?? 0 }} ·
-        успешно {{ (relay.listeners || []).find((l) => l.group === groupId)?.ok ?? 0 }} ·
-        ошибок {{ (relay.listeners || []).find((l) => l.group === groupId)?.failed ?? 0 }}
+        listener: работает · активно {{ (relay.groups || []).find((g) => g.groupId === groupId)?.active ?? 0 }} ·
+        успешно {{ (relay.groups || []).find((g) => g.groupId === groupId)?.ok ?? 0 }} ·
+        ошибок {{ (relay.groups || []).find((g) => g.groupId === groupId)?.failed ?? 0 }}
       </template>
       <template v-else>
         listener не запущен (функция выключена или группа не применена)

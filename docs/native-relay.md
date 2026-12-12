@@ -50,7 +50,8 @@ MagiTrickle (Data Plane, rev27+):
   `OverrideRule{On *bool (nil = включено), Sources []string, Target string}`;
   отсутствие поля в запросе старого клиента сохраняет существующую
   конфигурацию (nil-семантика), пустой список правил выключает функцию;
-- `GET /api/v1/relay/status` - `{Running, Listeners[{Group, Port, Active, OK, Failed}]}`;
+- `GET /api/v1/relay/status` - `{Running, Active, OK, Failed, Groups[{GroupId, Port, Active, OK, Failed}]}`
+  (формат `relay.ServerStatus`; суммарные счётчики + по группам);
 - порт listener'а стабилен для группы (`relay.DefaultPort = 9050`);
 - статус поддержки: `GET /api/v1/version` (`0.8.2-rev27-mawg-dev` и выше).
 

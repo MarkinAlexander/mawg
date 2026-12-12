@@ -63,9 +63,10 @@ export interface GroupOverride {
 }
 
 // Состояние Native Relay MagiTrickle (GET /api/v1/relay/status, прокси
-// панели): listener'ы по группам с включённым IP Override.
-export interface RelayListenerStatus {
-  group: string
+// панели): формат relay.ServerStatus MT - listener'ы по группам с
+// включённым IP Override плюс суммарные счётчики.
+export interface RelayGroupStatus {
+  groupId: string
   port: number
   active: number
   ok: number
@@ -74,7 +75,10 @@ export interface RelayListenerStatus {
 
 export interface RelayStatusRes {
   running: boolean
-  listeners?: RelayListenerStatus[]
+  active: number
+  ok: number
+  failed: number
+  groups?: RelayGroupStatus[]
 }
 
 // служебная группа-каскад (store.CascadeEntry); приходит внутри GroupView
