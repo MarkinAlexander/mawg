@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"mawg/internal/wgconf"
 )
 
 const versionOut = `
@@ -156,5 +158,34 @@ func TestLanSegments(t *testing.T) {
 	}
 	if out[1].CIDR != "192.168.3.0/24" || out[1].Iface != "Bridge0" || out[1].Title != "Домашняя сеть" {
 		t.Fatalf("домашний: %+v", out[1])
+	}
+}
+
+// TestAddressStepsDualStack - NDM-команды адресов слота: IPv4-only
+// (прежнее поведение), dual-stack (v6 добавляется после v4, префиксы
+// проставляются), v6 с собственным префиксом - как есть.
+func TestAddressStepsDualStack(t *testing.T) {
+	v4only := addressSteps("Wireguard3", wgconf.Config{Addresses: []string{"172.16.0.2"}})
+	if len(v4only) != 2 || v4only[1] != "interface Wireguard3 ip address 172.16.0.2/32" {
+		t.Fatalf("IPv4-only шаги: %v", v4only)
+	}
+	for _, s := range v4only {
+		if strings.Contains(s, "ipv6") {
+			t.Fatalf("IPv4-only не должен нести ipv6: %v", v4only)
+		}
+	}
+	dual := addressSteps("Wireguard3", wgconf.Config{Addresses: []string{"172.16.0.2/32", "2606:4700:110:8b74::1"}})
+	want := []string{
+		"interface Wireguard3 no ip address",
+		"interface Wireguard3 ip address 172.16.0.2/32",
+		"interface Wireguard3 no ipv6 address",
+		"interface Wireguard3 ipv6 address 2606:4700:110:8b74::1/128",
+	}
+	if strings.Join(dual, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("dual-stack шаги:\nполучено: %v\nожидалось: %v", dual, want)
+	}
+	pfx := addressSteps("Wireguard9", wgconf.Config{Addresses: []string{"2001:db8::1/64"}})
+	if len(pfx) != 2 || pfx[1] != "interface Wireguard9 ipv6 address 2001:db8::1/64" {
+		t.Fatalf("v6 с префиксом: %v", pfx)
 	}
 }

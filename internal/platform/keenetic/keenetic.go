@@ -592,15 +592,7 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 			"interface "+slot+" ip tcp adjust-mss pmtu",
 		)
 	}
-	if v4 := cfg.FirstIPv4(); v4 != "" {
-		if !strings.Contains(v4, "/") {
-			v4 += "/32"
-		}
-		steps = append(steps,
-			"interface "+slot+" no ip address",
-			"interface "+slot+" ip address "+v4,
-		)
-	}
+	steps = append(steps, addressSteps(slot, cfg)...)
 	keepalive := pool.Settings.Keepalive
 	if cfg.Peer.PersistentKeepalive > 0 {
 		keepalive = cfg.Peer.PersistentKeepalive
@@ -641,6 +633,36 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 		}
 	}
 	return nil
+}
+
+// addressSteps - NDM-команды назначения адресов слота. Dual-stack:
+// IPv6-адрес из конфига уходит на слот так же, как v4 (команды проверены
+// live на 5.2 Beta 1: «ipv6 address <addr>/128», «no ipv6 address» -
+// обе идемпотентны, «no ipv6 address» на интерфейсе без адреса NDM
+// принимает без ошибки). IPv4-only конфиги не трогаем - обратная
+// совместимость. Глобальный маршрут по умолчанию НЕ меняем: IPv6 внутри
+// туннеля идёт по маршрутам из allow-ips пира.
+func addressSteps(slot string, cfg wgconf.Config) []string {
+	var steps []string
+	if v4 := cfg.FirstIPv4(); v4 != "" {
+		if !strings.Contains(v4, "/") {
+			v4 += "/32"
+		}
+		steps = append(steps,
+			"interface "+slot+" no ip address",
+			"interface "+slot+" ip address "+v4,
+		)
+	}
+	if v6 := cfg.FirstIPv6(); v6 != "" {
+		if !strings.Contains(v6, "/") {
+			v6 += "/128"
+		}
+		steps = append(steps,
+			"interface "+slot+" no ipv6 address",
+			"interface "+slot+" ipv6 address "+v6,
+		)
+	}
+	return steps
 }
 
 // applyAsc - asc-параметры слота. I-поля с <r>/<rc>/<rd>-токенами идут
@@ -704,6 +726,12 @@ func (b *Backend) Down(pool store.Pool) error {
 	// считаться занятым - другой пул с тем же адресом (клон warp-конфига)
 	// тогда не включить. Снимаем и адрес (идемпотентно, проверено live).
 	if _, err := b.ndmc("interface " + slot + " no ip address"); err != nil {
+		return err
+	}
+	// IPv6-адрес снимаем тоже: он остаётся «занятым» в конфиге роутера
+	// (то же поведение, что у v4). Команда идемпотентна - на интерфейсе
+	// без IPv6-адреса NDM её принимает без ошибки.
+	if _, err := b.ndmc("interface " + slot + " no ipv6 address"); err != nil {
 		return err
 	}
 	_, err = b.ndmc("interface " + slot + " down")

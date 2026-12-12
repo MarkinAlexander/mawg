@@ -138,7 +138,35 @@ type PoolSettings struct {
 	// не обрабатываются ЭТИМ пулом (RETURN в его цепочке MT_<id>); общий
 	// список - Settings.Excludes. Каноничные IPv4/CIDR, лимит - web-слой.
 	Excludes []string `json:"excludes,omitempty"`
+	// Override - IP Override (Native Relay, этап 1): статическая подмена
+	// адресов назначения TCP-соединений через нативный интерфейс пула.
+	// nil - функция не настроена. Привязана к нативному пулу: движковые
+	// пулы (EngineMode=singbox) не поддерживаются - relay нужен системный
+	// интерфейс WG/AWG.
+	Override *OverrideSettings `json:"override,omitempty"`
 }
+
+// OverrideSettings - настройки IP Override пула: выключатель функции и
+// таблица правил подмены. Порядок правил значим: первое подходящее
+// активное правило побеждает (импорт не сортирует и не объединяет).
+type OverrideSettings struct {
+	Enabled bool           `json:"enabled"`
+	Rules   []OverrideRule `json:"rules,omitempty"`
+}
+
+// OverrideRule - одно правило подмены: один или несколько исходных
+// IPv4/CIDR → адрес назначения (IPv4 или IPv6; порт сохраняется из
+// оригинального соединения).
+type OverrideRule struct {
+	// On - состояние правила; nil = включено (импорт sing-box не несёт
+	// выключенных правил).
+	On      *bool    `json:"on,omitempty"`
+	Sources []string `json:"sources"`
+	Target  string   `json:"target"`
+}
+
+// RuleOn - включено ли правило (nil - включено).
+func (r OverrideRule) RuleOn() bool { return r.On == nil || *r.On }
 
 // SmartCascadeSettings - настройки умного каскада пула (86-док).
 type SmartCascadeSettings struct {
@@ -578,6 +606,12 @@ type Settings struct {
 	SniqEnabled bool   `json:"sniqEnabled,omitempty"`
 	SniqURL     string `json:"sniqUrl,omitempty"`
 	SniqToken   string `json:"sniqToken,omitempty"`
+	// RelayPort - локальный TCP-порт Native Relay (IP Override). 0 =
+	// дефолт (relay.DefaultPort). Перехват (REDIRECT/nft redirect) ведёт
+	// трафик активных правил подмены на этот порт; слушает relay на
+	// 0.0.0.0, защита - резолвер (оригинальный адрес вне таблицы
+	// подмены отклоняется, неявного выхода в WAN нет).
+	RelayPort int `json:"relayPort,omitempty"`
 }
 
 // DnsHost - запись своего списка локальных имён (Settings.DnsHosts).

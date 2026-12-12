@@ -231,6 +231,47 @@ func TestIsWarpEndpointHost(t *testing.T) {
 	}
 }
 
+// TestBuildConfigDualStack - IPv6-адрес регистрации уходит в конфиг
+// второй строкой Address, а в AllowedIPs добавляется ::/0 (иначе внутри
+// туннеля IPv6-трафик не маршрутизируется). IPv4-only вариант остаётся
+// байт-в-байт прежним - обратная совместимость со старыми конфигами.
+func TestBuildConfigDualStack(t *testing.T) {
+	priv, _, err := GenerateKeys()
+	if err != nil {
+		t.Fatalf("GenerateKeys: %v", err)
+	}
+	raw := BuildConfig(priv, "172.16.0.2", "2606:4700:110:8b74:6d8c:93ff:feaa:bb1", validKey(0), DomainEndpoint+":500", []string{"0.0.0.0/0"})
+	text := string(raw)
+	if !strings.Contains(text, "Address = 172.16.0.2, 2606:4700:110:8b74:6d8c:93ff:feaa:bb1/128") {
+		t.Errorf("dual-stack Address в конфиге не найден: %s", text)
+	}
+	if !strings.Contains(text, "AllowedIPs = 0.0.0.0/0, ::/0") {
+		t.Errorf("::/0 не добавлен в AllowedIPs: %s", text)
+	}
+	cfg, err := wgconf.Parse(raw)
+	if err != nil {
+		t.Fatalf("разбор dual-stack конфига: %v", err)
+	}
+	if cfg.FirstIPv4() != "172.16.0.2" || cfg.FirstIPv6() != "2606:4700:110:8b74:6d8c:93ff:feaa:bb1/128" {
+		t.Errorf("FirstIPv4/FirstIPv6 после разбора: %v", cfg.Addresses)
+	}
+
+	// IPv4-only: ровно прежний текст (без ::/0, без запятых)
+	plain := BuildConfig(priv, "172.16.0.2", "", validKey(0), DomainEndpoint+":500", []string{"0.0.0.0/0"})
+	if !strings.Contains(string(plain), "Address = 172.16.0.2\n") {
+		t.Errorf("IPv4-only Address изменился: %s", plain)
+	}
+	if strings.Contains(string(plain), "::") {
+		t.Errorf("IPv4-only конфиг не должен нести IPv6: %s", plain)
+	}
+
+	// AllowedIPs уже содержит ::/0 (dual-stack импорт) - дубль не добавляем
+	already := BuildConfig(priv, "172.16.0.2", "2606:4700:110:8b74::1", validKey(0), DomainEndpoint+":500", []string{"0.0.0.0/0", "::/0"})
+	if n := strings.Count(string(already), "::/0"); n != 1 {
+		t.Errorf("::/0 продублирован (%d раз): %s", n, already)
+	}
+}
+
 // TestBuildConfigAWGVariant - простой конфиг парсится без AWG-полей,
 // вариант с полями - с ними (и значения - прозрачная обфускация).
 func TestBuildConfigAWGVariant(t *testing.T) {
@@ -238,7 +279,7 @@ func TestBuildConfigAWGVariant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKeys: %v", err)
 	}
-	raw := BuildConfig(priv, "172.16.0.2", validKey(0), DomainEndpoint+":500", []string{"0.0.0.0/0"})
+	raw := BuildConfig(priv, "172.16.0.2", "", validKey(0), DomainEndpoint+":500", []string{"0.0.0.0/0"})
 	cfg, err := wgconf.Parse(raw)
 	if err != nil {
 		t.Fatalf("разбор простого конфига: %v", err)

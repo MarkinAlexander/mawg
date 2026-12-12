@@ -398,8 +398,10 @@ func TestWarpGeneratePoolForcesFullTunnel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(stored), "AllowedIPs = 0.0.0.0/0\n") || strings.Contains(string(stored), "youtube") {
-		t.Error("пул-режим должен форсировать полный туннель")
+	// Полный туннель теперь dual-stack: Cloudflare выдаёт v6-адрес,
+	// поэтому AllowedIPs = 0.0.0.0/0, ::/0 (подсети из запроса - нет).
+	if !strings.Contains(string(stored), "AllowedIPs = 0.0.0.0/0, ::/0\n") || strings.Contains(string(stored), "203.0.113") {
+		t.Error("пул-режим должен форсировать полный туннель (v4+v6, без подсетей запроса)")
 	}
 	var plan struct {
 		Warnings []string `json:"warnings"`
@@ -415,7 +417,7 @@ func TestPoolWarpAddRequiresWarpPool(t *testing.T) {
 	ts, fb, st := warpTestServer(t)
 
 	// Чужой пул (конфиг мимо варповых сетей) - отказ 409.
-	raw := warp.BuildConfig(strings.Repeat("A", 43)+"=", "10.2.0.2",
+	raw := warp.BuildConfig(strings.Repeat("A", 43)+"=", "10.2.0.2", "",
 		strings.Repeat("B", 43)+"=", "203.0.113.50:51820", []string{"0.0.0.0/0"})
 	cfg, err := wgconf.Parse(raw)
 	if err != nil {

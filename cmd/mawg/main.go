@@ -21,6 +21,7 @@ import (
 	"mawg/internal/platform"
 	"mawg/internal/platform/keenetic"
 	"mawg/internal/platform/openwrt"
+	"mawg/internal/relay"
 	"mawg/internal/rotator"
 	"mawg/internal/sniq"
 	"mawg/internal/store"
@@ -323,6 +324,10 @@ func main() {
 	}
 
 	srv := web.New(st, engine, backend, mt, version, authenticator)
+	// Native Relay (IP Override): менеджер восстанавливает правила
+	// после перезагрузки и ведёт перехват; применение - в одном потоке.
+	relayMgr := relay.NewManager(st, backend, log.Printf)
+	srv.Relay = relayMgr
 	srv.IPGate = auth.NewIPGate(st.AllowedIPList())
 	srv.BindAddr, srv.BindPort = listenAddr, cfgPort
 	// лестница приоритетов групп (форк rev25+): записи списка в MT
@@ -335,6 +340,7 @@ func main() {
 		func() bool { return sniq.Installed(sniqPaths) },
 	)
 	engine.Start(ctx)
+	relayMgr.Start(ctx)
 
 	bind := fmt.Sprintf("%s:%d", listenAddr, cfgPort)
 	log.Printf("mawg %s: platform=%s base=%s web=http://%s:%d", version, plat, dir, listenAddr, cfgPort)
@@ -359,4 +365,5 @@ func main() {
 		log.Fatal(err)
 	}
 	engine.Stop()
+	relayMgr.Stop()
 }

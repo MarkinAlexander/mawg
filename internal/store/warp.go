@@ -16,6 +16,7 @@ type WarpDevice struct {
 	Pool      string    `json:"pool"`
 	Endpoint  string    `json:"endpoint"`
 	AddressV4 string    `json:"addressV4,omitempty"`
+	AddressV6 string    `json:"addressV6,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 

@@ -48,7 +48,9 @@ func GenerateOne(ctx context.Context, c *Client, endpoint string, allowedIPs []s
 	// там было АВГ» - конфиг в пуле сразу с полями AWG 2.0 (уровень
 	// awg2): прозрачная обфускация warp-generator/LxBox + I1/I2 SIP-пара.
 	// Чистый WG-вариант для скачивания выводится StripAWGParams'ом.
-	raw := WithAWGFields(BuildConfig(private, dev.AddressV4, dev.PeerPublic, ep, allowedIPs))
+	// IPv6-адрес регистрации (если Cloudflare его выдал) уходит в конфиг
+	// вместе с ::/0 в AllowedIPs - IPv4-only регистрации не меняются.
+	raw := WithAWGFields(BuildConfig(private, dev.AddressV4, dev.AddressV6, dev.PeerPublic, ep, allowedIPs))
 	cfg, err := wgconf.Parse(raw)
 	if err != nil {
 		return wgconf.NamedConfig{}, nil, fmt.Errorf("собранный конфиг не прошёл разбор: %v", err)
