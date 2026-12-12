@@ -62,6 +62,13 @@ func TestMTDraftDirty(t *testing.T) {
 			cur[0].Interface = "nwg1"
 			return cur
 		}, 1},
+		{"IP Override", func(cur []magitrickle.Group) []magitrickle.Group {
+			cur[0].IpOverride = &magitrickle.GroupOverride{
+				Enabled: false,
+				Rules:   []magitrickle.OverrideRule{{Sources: []string{"1.2.3.4/32"}, Target: "::1"}},
+			}
+			return cur
+		}, 1},
 		{"удалённое правило", func(cur []magitrickle.Group) []magitrickle.Group {
 			cur[0].Rules = cur[0].Rules[:1]
 			return cur

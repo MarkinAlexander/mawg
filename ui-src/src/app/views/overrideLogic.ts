@@ -18,6 +18,56 @@ export interface OverrideRule {
   target: string;
 }
 
+interface OrdinaryRule {
+  type: string;
+  rule: string;
+  enable?: boolean;
+}
+
+function parseIPv4Cidr(value: string): { network: number; prefix: number } | null {
+  const parts = value.trim().split('/');
+  if (parts.length > 2 || !/^\d+(?:\.\d+){3}$/.test(parts[0])) return null;
+  const octets = parts[0].split('.').map(Number);
+  if (octets.some((n) => n > 255)) return null;
+  const prefix = parts.length === 2 ? Number(parts[1]) : 32;
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return null;
+  const ip = (((octets[0] * 256 + octets[1]) * 256 + octets[2]) * 256 + octets[3]) >>> 0;
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  return { network: (ip & mask) >>> 0, prefix };
+}
+
+/** True when cover is the same or wider IPv4 network than target. */
+export function cidrCovers(cover: string, target: string): boolean {
+  const a = parseIPv4Cidr(cover);
+  const b = parseIPv4Cidr(target);
+  if (!a || !b || a.prefix > b.prefix) return false;
+  const mask = a.prefix === 0 ? 0 : (0xffffffff << (32 - a.prefix)) >>> 0;
+  return (((b.network & mask) >>> 0) === a.network);
+}
+
+export function telegramCoverageGaps(template: OverrideRule[], ordinaryRules: OrdinaryRule[]): string[] {
+  const coveredBy = ordinaryRules
+    .filter((r) => r.enable !== false && r.type === 'subnet')
+    .map((r) => r.rule);
+  return [...new Set(template.flatMap((r) => r.sources))]
+    .filter((source) => !coveredBy.some((rule) => cidrCovers(rule, source)));
+}
+
+/** Remove sources covered by an active override rule with the same target. */
+export function missingTelegramRules(template: OverrideRule[], existing: OverrideRule[]): OverrideRule[] {
+  const out: OverrideRule[] = [];
+  for (const rule of template) {
+    const sources = rule.sources.filter((source) =>
+      !existing.some((r) => r.on !== false && r.target.trim().toLowerCase() === rule.target.toLowerCase() &&
+        r.sources.some((range) => cidrCovers(range, source))) &&
+      !out.some((added) => added.target.toLowerCase() === rule.target.toLowerCase() &&
+        added.sources.some((range) => cidrCovers(range, source))),
+    );
+    if (sources.length) out.push({ ...rule, sources });
+  }
+  return out;
+}
+
 export function telegramTemplate(): OverrideRule[] {
   return [
     { sources: ['149.154.175.100/32'], target: '2001:b28:f23d:f003::a' },

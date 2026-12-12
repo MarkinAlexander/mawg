@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -255,7 +256,8 @@ func (s *Server) draftDiffs(base, cur []magitrickle.Group) (int, []string, []str
 
 func draftGroupChanged(a, b magitrickle.Group) bool {
 	return a.Name != b.Name || a.Color != b.Color || a.Interface != b.Interface ||
-		a.Enable != b.Enable || !slices.Equal(a.Sources, b.Sources)
+		a.Enable != b.Enable || !slices.Equal(a.Sources, b.Sources) ||
+		!reflect.DeepEqual(a.IpOverride, b.IpOverride)
 }
 
 func draftRulesDiffs(gid string, base, cur []magitrickle.Rule) (int, []string) {

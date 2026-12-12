@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { telegramTemplate } from './overrideLogic';
+import {
+  cidrCovers,
+  missingTelegramRules,
+  telegramCoverageGaps,
+  telegramTemplate,
+} from './overrideLogic';
 
 // Шаблон Telegram IPv6 (§10 ТЗ): 11 правил, порядок значим,
 // у каждого - источники и IPv6-цель.
@@ -28,5 +33,41 @@ describe('telegramTemplate', () => {
         expect(s).toMatch(/^\d+\.\d+\.\d+\.\d+(\/\d+)?$/);
       }
     }
+  });
+
+  it('считает более широкую обычную подсеть покрытием', () => {
+    expect(cidrCovers('149.154.160.0/20', '149.154.167.151/32')).toBe(true);
+    expect(cidrCovers('149.154.167.0/25', '149.154.167.151/32')).toBe(false);
+    expect(telegramCoverageGaps(telegramTemplate(), [
+      { type: 'subnet', rule: '149.154.160.0/21', enable: true },
+    ])).toContain('149.154.175.100/32');
+  });
+
+  it('возвращает только отсутствующие override-правила без дубля по CIDR', () => {
+    const t = telegramTemplate().slice(0, 2);
+    const missing = missingTelegramRules(t, [{
+      sources: ['149.154.175.100/32'],
+      target: t[0].target,
+    }]);
+    expect(missing).toEqual([t[1]]);
+  });
+
+  it('учитывает только активное более широкое правило с тем же IPv6-назначением', () => {
+    const [rule] = telegramTemplate();
+    expect(missingTelegramRules([rule], [{
+      sources: ['149.154.160.0/20'],
+      target: rule.target,
+      on: true,
+    }])).toEqual([]);
+    expect(missingTelegramRules([rule], [{
+      sources: ['149.154.160.0/20'],
+      target: '2001:db8::1',
+      on: true,
+    }])).toEqual([rule]);
+    expect(missingTelegramRules([rule], [{
+      sources: ['149.154.160.0/20'],
+      target: rule.target,
+      on: false,
+    }])).toEqual([rule]);
   });
 });

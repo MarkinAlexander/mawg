@@ -38,10 +38,16 @@ func (s *Server) groupOverrideGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errOverrideUnsupported)
 		return
 	}
-	groups, _, err := s.mtSnapshotCached()
-	if err != nil {
-		writeErr(w, err)
-		return
+	var groups []magitrickle.Group
+	if draft, active := s.draftRead(); active {
+		groups = draft
+	} else {
+		var err error
+		groups, _, err = s.mtSnapshotCached()
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
 	}
 	g, ok := groupByID(groups, id)
 	if !ok {
@@ -84,8 +90,18 @@ func (s *Server) groupOverridePut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.setGroupOverride(r, id, &magitrickle.GroupOverride{Enabled: req.Enabled, Rules: req.Rules}); err != nil {
+	draft := !s.autoSaveOn()
+	found, err := s.setGroupOverride(r, id, &magitrickle.GroupOverride{Enabled: req.Enabled, Rules: req.Rules})
+	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	if draft {
+		s.draftResponse(w, http.StatusOK, map[string]any{"saved": true, "group": id})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "group": id})
@@ -94,7 +110,9 @@ func (s *Server) groupOverridePut(w http.ResponseWriter, r *http.Request) {
 // groupOverrideImport - POST /api/v1/groups/{id}/override/import
 // Тело: JSON sing-box route-options:
 // [{"ip_cidr": ["149.154.175.100/32"], "action": "route-options",
-//   "override_address": "2001:b28:f23d:f003::a"}]
+//
+//	"override_address": "2001:b28:f23d:f003::a"}]
+//
 // Неподдерживаемые параметры не игнорируются молча - отклоняются (§14.2).
 // Порядок правил сохраняется; импорт включает функцию. Ответ - ровно один
 // (в старой пуловой реализации было writeJSON + syncRelay со второй
@@ -120,8 +138,18 @@ func (s *Server) groupOverrideImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.setGroupOverride(r, id, &magitrickle.GroupOverride{Enabled: true, Rules: rules}); err != nil {
+	draft := !s.autoSaveOn()
+	found, err := s.setGroupOverride(r, id, &magitrickle.GroupOverride{Enabled: true, Rules: rules})
+	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	if draft {
+		s.draftResponse(w, http.StatusOK, map[string]any{"saved": true, "imported": len(rules), "group": id})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "imported": len(rules), "group": id})
@@ -133,17 +161,34 @@ func (s *Server) groupOverrideImport(w http.ResponseWriter, r *http.Request) {
 // проверки конфликтов CIDR между группами больше нет (§9.2): у групп MT
 // есть приоритеты и ограничения по источникам, один адрес может
 // обрабатываться по-разному для разных клиентов.
-func (s *Server) setGroupOverride(r *http.Request, id string, ov *magitrickle.GroupOverride) error {
-	return s.mtApplyGroups(r.Context(), func(groups []magitrickle.Group) bool {
+func (s *Server) setGroupOverride(r *http.Request, id string, ov *magitrickle.GroupOverride) (bool, error) {
+	found := false
+	if !s.autoSaveOn() {
+		err := s.draftMutate(r.Context(), func(groups []magitrickle.Group) []magitrickle.Group {
+			for i := range groups {
+				if groups[i].ID != id {
+					continue
+				}
+				groups[i].IpOverride = ov
+				found = true
+				break
+			}
+			return groups
+		})
+		return found, err
+	}
+	err := s.mtApplyGroups(r.Context(), func(groups []magitrickle.Group) bool {
 		for i := range groups {
 			if groups[i].ID != id {
 				continue
 			}
 			groups[i].IpOverride = ov
+			found = true
 			return true
 		}
 		return false
 	})
+	return found, err
 }
 
 // relayStatus - GET /api/v1/relay/status: прокси состояния Native Relay
@@ -209,8 +254,13 @@ func parseSingboxRules(raw []map[string]json.RawMessage) ([]magitrickle.Override
 			}
 		}
 		var action string
-		if err := json.Unmarshal(obj["action"], &action); err == nil && action != "" && action != "route-options" {
-			return nil, fmt.Errorf("правило %d: действие %q не поддерживается (нужен route-options)", i+1, action)
+		if raw, ok := obj["action"]; ok {
+			if err := json.Unmarshal(raw, &action); err != nil || strings.TrimSpace(string(raw)) == "null" {
+				return nil, fmt.Errorf("правило %d: action должен быть строкой route-options", i+1)
+			}
+			if action != "" && action != "route-options" {
+				return nil, fmt.Errorf("правило %d: действие %q не поддерживается (нужен route-options)", i+1, action)
+			}
 		}
 		var cidrs []string
 		if err := json.Unmarshal(obj["ip_cidr"], &cidrs); err != nil || len(cidrs) == 0 {
