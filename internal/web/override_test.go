@@ -1,13 +1,18 @@
 package web
 
-// Тесты IP Override (§14 ТЗ): разбор импорта sing-box и хендлеры
-// правил пула (сохранение, конфликты источников между пулами).
+// Тесты IP Override (§14-§15 ТЗ переноса): разбор импорта sing-box и
+// групповые endpoints поверх фейкового API MagiTrickle. Исполнительная
+// часть - на стороне MT, MAWG только муттирует Group.IpOverride: здесь
+// проверяются валидация до отправки, гейт версии, отсутствие конфликта
+// CIDR между группами (§9.2) и единственность ответа импорта (старый
+// пуловой хендлер писал JSON дважды - writeJSON + syncRelay).
 
 import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"mawg/internal/magitrickle"
@@ -48,26 +53,99 @@ func TestParseSingboxRules(t *testing.T) {
 	}
 }
 
-func TestOverrideEndpoints(t *testing.T) {
+func TestValidateOverrideRules(t *testing.T) {
+	good := []magitrickle.OverrideRule{
+		{Sources: []string{"149.154.175.100/32"}, Target: "2001:b28:f23d:f003::a"},
+		{Sources: []string{"1.1.1.1", "8.8.8.0/24"}, Target: "93.184.216.100"},
+	}
+	if err := validateOverrideRules(good); err != nil {
+		t.Fatalf("валидная таблица отклонена: %v", err)
+	}
+	bad := map[string][]magitrickle.OverrideRule{
+		"пустые источники":  {{Sources: nil, Target: "::1"}},
+		"ipv6-источник":    {{Sources: []string{"2001:db8::1/128"}, Target: "::1"}},
+		"мусорный источник": {{Sources: []string{"мусор"}, Target: "::1"}},
+		"нет цели":         {{Sources: []string{"1.1.1.1"}, Target: ""}},
+		"мусорная цель":    {{Sources: []string{"1.1.1.1"}, Target: "не-адрес"}},
+	}
+	for name, rules := range bad {
+		if err := validateOverrideRules(rules); err == nil {
+			t.Errorf("%s: ошибка не возвращена", name)
+		}
+	}
+}
+
+// fakeMT - минимальный MagiTrickle: версия, чтение и bulk-запись списка
+// групп (мутация MAWG идёт через GET+PUT, как в боевом клиенте).
+type fakeMTOverrideAPI struct {
+	mu     sync.Mutex
+	groups []magitrickle.Group
+	rev    string
+}
+
+func (f *fakeMTOverrideAPI) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/version", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"version": f.rev})
+	})
+	mux.HandleFunc("/api/v1/groups", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, http.StatusOK, map[string]any{"groups": f.groups})
+		case http.MethodPut:
+			var body struct {
+				Groups []magitrickle.Group `json:"groups"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeErr(w, err)
+				return
+			}
+			f.groups = body.Groups
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	})
+	mux.HandleFunc("/api/v1/relay/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, magitrickle.RelayStatusRes{Running: false})
+	})
+	return mux
+}
+
+func newOverrideTestServer(t *testing.T, rev string) (*httptest.Server, *fakeMTOverrideAPI) {
+	t.Helper()
+	// тень групп - пакетное состояние magitrickle: мутации этого теста
+	// иначе «воскресили» бы g1/g2 в repairFromShadow последующих тестов
+	// пакета (кейс poolrefs_test); сброс до и после - как в cascade-тестах
+	magitrickle.SetShadowStorage(nil, nil)
+	t.Cleanup(func() { magitrickle.SetShadowStorage(nil, nil) })
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	fb := fake.New()
-	e := rotator.New(st, fb, magitrickle.New("http://127.0.0.1:1"))
-	srv := New(st, e, fb, nil, "test", nil)
+	mt := &fakeMTOverrideAPI{rev: rev, groups: []magitrickle.Group{
+		{ID: "g1", Name: "Telegram", Interface: "nwg0", Enable: true},
+		{ID: "g2", Name: "Other", Interface: "nwg1", Enable: true},
+	}}
+	mtTS := httptest.NewServer(mt.handler())
+	t.Cleanup(mtTS.Close)
+	client := magitrickle.New(mtTS.URL)
+	e := rotator.New(st, fb, client)
+	srv := New(st, e, fb, client, "test", nil)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
+	return ts, mt
+}
 
-	for _, name := range []string{"tg", "other"} {
-		if code, _ := postJSONBody(t, ts, "/api/v1/pools", `{"name":"`+name+`","fallback":"direct"}`); code != http.StatusOK {
-			t.Fatalf("создание пула %s: %d", name, code)
-		}
-	}
+func TestGroupOverrideEndpoints(t *testing.T) {
+	ts, mt := newOverrideTestServer(t, "0.8.2-rev27-mawg-dev")
 
-	// сохранение правил пула
+	// сохранение правил группы
 	body := `{"enabled":true,"rules":[{"sources":["149.154.167.151/32"],"target":"2001:67c:4e8:f002::b"}]}`
-	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/pools/tg/override", strings.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/mt/groups/g1/override", strings.NewReader(body))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -77,53 +155,115 @@ func TestOverrideEndpoints(t *testing.T) {
 		t.Fatalf("PUT override: %d", resp.StatusCode)
 	}
 
-	// чтение: правило на месте, включено
-	gresp, err := http.Get(ts.URL + "/api/v1/pools/tg/override")
+	// чтение: правило на месте, включено; вторая группа не тронута
+	gresp, err := http.Get(ts.URL + "/api/v1/mt/groups/g1/override")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got struct {
-		Enabled bool             `json:"enabled"`
-		Rules   []store.OverrideRule `json:"rules"`
+		Enabled bool                       `json:"enabled"`
+		Rules   []magitrickle.OverrideRule `json:"rules"`
 	}
 	json.NewDecoder(gresp.Body).Decode(&got)
 	gresp.Body.Close()
 	if !got.Enabled || len(got.Rules) != 1 || got.Rules[0].Target != "2001:67c:4e8:f002::b" {
 		t.Fatalf("GET override: %+v", got)
 	}
+	mt.mu.Lock()
+	if mt.groups[1].IpOverride != nil {
+		t.Fatalf("правка g1 затронула IpOverride g2: %+v", mt.groups[1].IpOverride)
+	}
+	mt.mu.Unlock()
 
-	// конфликт источников: тот же источник во втором пуле отклоняется
+	// та же таблица во ВТОРОЙ группе - не конфликт: глобального запрета
+	// пересечения CIDR между группами нет (§9.2), у групп есть приоритеты
+	// и ограничения по источникам
 	conflict := `{"enabled":true,"rules":[{"sources":["149.154.167.151/32"],"target":"2001:67c:4e8:f002::b"}]}`
-	creq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/pools/other/override", strings.NewReader(conflict))
+	creq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/mt/groups/g2/override", strings.NewReader(conflict))
 	cresp, err := http.DefaultClient.Do(creq)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cresp.Body.Close()
-	if cresp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("конфликт должен отклоняться, получен %d", cresp.StatusCode)
+	if cresp.StatusCode != http.StatusOK {
+		t.Fatalf("пересечение CIDR между группами должно быть разрешено, получен %d", cresp.StatusCode)
 	}
 
-	// импорт sing-box JSON
-	imp := `[{"ip_cidr":["149.154.175.100/32"],"action":"route-options","override_address":"2001:b28:f23d:f003::a"}]`
-	iresp, err := http.Post(ts.URL+"/api/v1/pools/tg/override/import", "application/json", strings.NewReader(imp))
+	// битая таблица отклоняется до мутации (быстрая локальная валидация)
+	badReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/mt/groups/g1/override",
+		strings.NewReader(`{"enabled":true,"rules":[{"sources":["2001:db8::1/128"],"target":"::1"}]}`))
+	badResp, err := http.DefaultClient.Do(badReq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	iresp.Body.Close()
-	if iresp.StatusCode != http.StatusOK {
-		t.Fatalf("импорт: %d", iresp.StatusCode)
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("битая таблица должна отклоняться, получен %d", badResp.StatusCode)
 	}
-	gresp2, err := http.Get(ts.URL + "/api/v1/pools/tg/override")
+
+	// импорт sing-box JSON: заменяет таблицу, включает функцию, ответ один
+	imp := `[{"ip_cidr":["149.154.175.100/32"],"action":"route-options","override_address":"2001:b28:f23d:f003::a"}]`
+	iresp, err := http.Post(ts.URL+"/api/v1/mt/groups/g1/override/import", "application/json", strings.NewReader(imp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var imported struct {
+		Saved    bool `json:"saved"`
+		Imported int  `json:"imported"`
+	}
+	json.NewDecoder(iresp.Body).Decode(&imported)
+	iresp.Body.Close()
+	if iresp.StatusCode != http.StatusOK || !imported.Saved || imported.Imported != 1 {
+		t.Fatalf("импорт: %d %+v", iresp.StatusCode, imported)
+	}
+	gresp2, err := http.Get(ts.URL + "/api/v1/mt/groups/g1/override")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got2 struct {
-		Rules []store.OverrideRule `json:"rules"`
+		Enabled bool                       `json:"enabled"`
+		Rules   []magitrickle.OverrideRule `json:"rules"`
 	}
 	json.NewDecoder(gresp2.Body).Decode(&got2)
 	gresp2.Body.Close()
-	if len(got2.Rules) != 1 || got2.Rules[0].Sources[0] != "149.154.175.100/32" {
-		t.Fatalf("после импорта: %+v", got2.Rules)
+	if !got2.Enabled || len(got2.Rules) != 1 || got2.Rules[0].Sources[0] != "149.154.175.100/32" {
+		t.Fatalf("после импорта: %+v", got2)
+	}
+
+	// relay status проксируется с MT
+	sresp, err := http.Get(ts.URL + "/api/v1/relay/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sresp.Body.Close()
+	if sresp.StatusCode != http.StatusOK {
+		t.Fatalf("relay status: %d", sresp.StatusCode)
+	}
+}
+
+func TestGroupOverrideUnsupportedMT(t *testing.T) {
+	ts, mt := newOverrideTestServer(t, "0.8.2-rev26")
+
+	// rev26: функция недоступна - явный отказ с пояснением, а не тихая
+	// потеря поля и не отправка ipOverride в старый API (§15)
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/mt/groups/g1/override",
+		strings.NewReader(`{"enabled":true,"rules":[{"sources":["1.1.1.1"],"target":"::1"}]}`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Error string `json:"error"`
+	}
+	json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(out.Error, "rev27") {
+		t.Fatalf("rev26 должен отказывать с указанием rev27+, получен %d %+v", resp.StatusCode, out)
+	}
+	mt.mu.Lock()
+	unchanged := mt.groups[0].IpOverride == nil
+	mt.mu.Unlock()
+	if !unchanged {
+		t.Fatal("rev26: конфигурация не должна сохраняться на стороне MT")
 	}
 }

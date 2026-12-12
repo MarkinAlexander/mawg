@@ -9,7 +9,6 @@ import (
 	"mawg/internal/cascade"
 	"mawg/internal/magitrickle"
 	"mawg/internal/platform"
-	"mawg/internal/relay"
 	"mawg/internal/rotator"
 	"mawg/internal/store"
 	"mawg/internal/warp"
@@ -45,9 +44,6 @@ type Server struct {
 	// warpReg - регистратор Cloudflare WARP (генератор конфигов);
 	// nil = штатный клиент, подменяется в тестах.
 	warpReg *warp.Client
-	// Relay - менеджер IP Override (Native Relay); nil = функция не
-	// сконфигурирована (эндпоинты отвечают 503).
-	Relay *relay.Manager
 	// фактически забинденные адрес/порт демона: UI отличает
 	// "сохранено, но не перезапущено" от "уже применяется"
 	BindAddr string
