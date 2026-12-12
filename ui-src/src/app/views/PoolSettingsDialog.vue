@@ -21,7 +21,6 @@ import {
 import { G } from '../glossary'
 import PoolMembersSection from './PoolMembersSection.vue'
 import PoolExcludesSection from './PoolExcludesSection.vue'
-import PoolOverrideSection from './PoolOverrideSection.vue'
 import PoolDevicesSection from './PoolDevicesSection.vue'
 import PoolCascadeSection from './PoolCascadeSection.vue'
 
@@ -656,11 +655,6 @@ async function save(): Promise<void> {
         v-model:list="exclList"
         v-model:draft="exclNew"
         :disabled="excludesDisabled"
-      />
-      <PoolOverrideSection
-        v-if="!isEng"
-        :pool-name="poolName"
-        :open="open"
       />
       <PoolDevicesSection
         v-model:draft="devNew"

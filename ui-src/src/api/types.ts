@@ -43,6 +43,38 @@ export interface Group {
   enable: boolean
   sources?: string[]
   rules?: Rule[]
+  // IP Override группы (форк rev27+): Native Relay исполняется MagiTrickle,
+  // панель только управляет. отсутствие = функция не настроена.
+  ipOverride?: GroupOverride
+}
+
+// Одно правило подмены: исходные IPv4/IPv4-CIDR → цель IPv4 или IPv6
+// (порт оригинального соединения сохраняется MagiTrickle). on=false -
+// правило выключено; порядок правил значим (первое совпадение побеждает).
+export interface OverrideRule {
+  on?: boolean
+  sources: string[]
+  target: string
+}
+
+export interface GroupOverride {
+  enabled: boolean
+  rules?: OverrideRule[]
+}
+
+// Состояние Native Relay MagiTrickle (GET /api/v1/relay/status, прокси
+// панели): listener'ы по группам с включённым IP Override.
+export interface RelayListenerStatus {
+  group: string
+  port: number
+  active: number
+  ok: number
+  failed: number
+}
+
+export interface RelayStatusRes {
+  running: boolean
+  listeners?: RelayListenerStatus[]
 }
 
 // служебная группа-каскад (store.CascadeEntry); приходит внутри GroupView
@@ -103,6 +135,7 @@ export interface MtGroupsRes {
   backendFlavor?: string // семейство бэкенда MT: mawg-c | mawg-dev | upstream
   localOnlyCapable?: boolean // MT понимает localOnly (форк rev23+): «вся локалка» не захватывает роутера
   orderPriority?: boolean // порядок групп = приоритет (форк rev25+): верхняя выигрывает пересечения адресов
+  overrideCapable?: boolean // MT исполняет IP Override группы (форк rev27+): Native Relay, поле ipOverride
   // черновик записей (114-док): включён - каждое действие сразу пишется в MT
   autoSave?: boolean
   draft?: MtDraft // состояние черновика записей; бэкенд шлёт всегда объектом

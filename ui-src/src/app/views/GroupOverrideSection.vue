@@ -1,26 +1,36 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import { api } from '../../api/client';
-import { UiBanner, UiButton, UiCheckbox, UiHelp, UiHint, UiInput, UiSwitch, UiTextarea } from '../../components/ui';
+import { UiButton, UiCheckbox, UiHelp, UiHint, UiInput, UiSwitch, UiTextarea } from '../../components/ui';
 import { useToast } from '../../stores/toast';
+import type { RelayStatusRes } from '../../api/types';
 import { splitIps } from './poolSettingsLogic';
-import { telegramTemplate, type OverrideState } from './overrideLogic';
+import { telegramTemplate } from './overrideLogic';
 
-// Секция «IP Override» (этап 1 Native Relay): правила подмены адреса
-// назначения для пула. Правила живут в пуле (store), применяются
-// сервером сразу после сохранения; статус relay и IPv6-доступность
-// пула - справочно (GET /pools/{name}/override).
-const props = defineProps<{ poolName: string; open: boolean }>();
+// Секция «IP Override» в настройках группы (перенос Native Relay в
+// MagiTrickle, ТЗ §15): правила подмены адреса назначения живут в модели
+// группы MT (Group.ipOverride) и исполняются MagiTrickle (форк rev27+);
+// панель только управляет. Статус relay - прокси GET /relay/status
+// MagiTrickle. До rev27 секция не показывается (overrideCapable).
+const props = defineProps<{ groupId: string; open: boolean }>();
 const { push } = useToast();
 
-const state = ref<OverrideState | null>(null);
+interface OverrideRuleView {
+  on: boolean;
+  sourcesText: string;
+  targetText: string;
+}
+
 const enabled = ref(false);
 // черновик правил: текстовые поля редактируются, в payload уходят
 // разобранные sources (порядок правил значим - порядок строк = приоритет)
-const drafts = ref<{ on: boolean; sourcesText: string; targetText: string }[]>([]);
+const drafts = ref<OverrideRuleView[]>([]);
 const showImport = ref(false);
 const importText = ref('');
 const busy = ref(false);
+const relay = ref<RelayStatusRes | null>(null);
+// группа в списке правил найдена - правило реально исполняется MT
+const listenerUp = ref(false);
 
 watch(
   () => props.open,
@@ -63,7 +73,7 @@ async function doImport(): Promise<void> {
   try {
     const r = await api<{ imported: number }>(
       'POST',
-      `/pools/${encodeURIComponent(props.poolName)}/override/import`,
+      `/mt/groups/${encodeURIComponent(props.groupId)}/override/import`,
       parsed,
     );
     push(`Импортировано правил: ${r.imported} - IP Override включён`);
@@ -76,16 +86,31 @@ async function doImport(): Promise<void> {
 }
 async function reload(): Promise<void> {
   try {
-    const st = await api<OverrideState>('GET', `/pools/${encodeURIComponent(props.poolName)}/override`);
-    state.value = st;
+    const st = await api<{ enabled: boolean; rules?: { on?: boolean; sources?: string[]; target?: string }[] }>(
+      'GET',
+      `/mt/groups/${encodeURIComponent(props.groupId)}/override`,
+    );
     enabled.value = !!st.enabled;
     drafts.value = (st.rules || []).map((r) => ({
       on: r.on !== false,
       sourcesText: (r.sources || []).join(', '),
       targetText: r.target || '',
     }));
+    await reloadRelay();
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
+  }
+}
+async function reloadRelay(): Promise<void> {
+  try {
+    const st = await api<RelayStatusRes>('GET', '/relay/status');
+    relay.value = st;
+    const mine = (st.listeners || []).find((l) => l.group === props.groupId);
+    listenerUp.value = !!mine && st.running;
+  } catch {
+    // статус справочный: ошибка опроса не мешает редактировать правила
+    relay.value = null;
+    listenerUp.value = false;
   }
 }
 async function save(): Promise<void> {
@@ -99,45 +124,36 @@ async function save(): Promise<void> {
         sources: splitIps(d.sourcesText),
         target: d.targetText.trim(),
       }));
-    const r = await api<{ saved: boolean; error?: string }>(
+    await api<{ saved: boolean }>(
       'PUT',
-      `/pools/${encodeURIComponent(props.poolName)}/override`,
+      `/mt/groups/${encodeURIComponent(props.groupId)}/override`,
       { enabled: enabled.value, rules },
     );
     await reload();
-    if (r.error) push('Правила сохранены, но не применены: ' + r.error, true);
-    else push(enabled.value ? 'IP Override применён' : 'IP Override выключен');
+    push(enabled.value ? 'IP Override применён MagiTrickle' : 'IP Override выключен');
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
   } finally {
     busy.value = false;
   }
 }
-async function probeV6(): Promise<void> {
-  try {
-    const r = await api<{ ok: boolean; detail?: string }>(
-      'POST',
-      `/pools/${encodeURIComponent(props.poolName)}/override/probe`,
-      {},
-    );
-    if (state.value) state.value.ipv6 = { ok: r.ok, detail: r.detail };
-    push(r.ok ? 'IPv6 пула доступен' : 'IPv6 пула недоступен' + (r.detail ? ': ' + r.detail : ''), !r.ok);
-  } catch (e) {
-    push(e instanceof Error ? e.message : String(e), true);
-  }
-}
 </script>
 
 <template>
   <div class="sect">
-    IP Override<UiHelp text="Подмена адреса назначения: соединения с локальных устройств к указанным адресам уходят в туннель пула вместо обычного маршрута. Для IPv4-адресов дата-центров, которые ходят только по IPv6 (например, Telegram)." />
+    IP Override
+    <UiHelp
+      text="Подмена адреса назначения: соединения группы к указанным адресам уходят в интерфейс группы вместо обычного маршрута. Для IPv4-адресов дата-центров, которые ходят только по IPv6 (например, Telegram). Исполняется MagiTrickle (форк rev27+): правила сохраняются в настройках группы, трафик перехватывается netfilter-правилами группы."
+    />
   </div>
   <div class="hrow">
     <UiSwitch
       v-model="enabled"
-      label="Включить подмену для пула"
+      label="Включить подмену для группы"
     />
-    <UiHelp text="Правила применяются сервером сразу после «Применить»; при выключении созданные netfilter-правила снимаются." />
+    <UiHelp
+      text="Правила применяются MagiTrickle после «Применить»; при выключении перехват и listener снимаются. Обычная маршрутизация группы не затрагивается."
+    />
   </div>
   <template v-if="enabled">
     <div
@@ -220,33 +236,25 @@ async function probeV6(): Promise<void> {
         </UiButton>
       </div>
     </template>
-    <UiHint text="Порядок правил значим: первое подходящее активное правило побеждает. Шаблон подставляет черновик - до «Применить» ничего не меняется; импорт JSON применяется сразу." />
+    <UiHint
+      text="Порядок правил значим: первое подходящее активное правило побеждает. Шаблон подставляет черновик - до «Применить» ничего не меняется; импорт JSON применяется сразу. Исходные адреса - IPv4 (подмена учитывает победившую группу и её источники)."
+    />
   </template>
-  <template v-if="state">
+  <template v-if="relay">
     <div class="sect">
-      Статус<UiHelp text="Данные relay-сервера mawg: активные соединения, успехи/ошибки подмены. IPv6-доступность проверяется пробой через пул." />
+      Статус
+      <UiHelp text="Данные Native Relay MagiTrickle: listener группы, активные соединения, успехи/ошибки подмены." />
     </div>
     <div class="status">
-      relay: {{ state.relay?.running ? 'работает' : 'остановлен' }} · порт {{ state.relay?.port ?? '?' }} ·
-      активно {{ state.relay?.active ?? 0 }} · успешно {{ state.relay?.ok ?? 0 }} · ошибок {{ state.relay?.failed ?? 0 }}
-      <UiButton
-        variant="ghost"
-        title="проверить IPv6-доступность пула пробой через туннель"
-        @click="probeV6"
-      >
-        проверить IPv6
-      </UiButton>
+      <template v-if="listenerUp">
+        listener: работает · активно {{ (relay.listeners || []).find((l) => l.group === groupId)?.active ?? 0 }} ·
+        успешно {{ (relay.listeners || []).find((l) => l.group === groupId)?.ok ?? 0 }} ·
+        ошибок {{ (relay.listeners || []).find((l) => l.group === groupId)?.failed ?? 0 }}
+      </template>
+      <template v-else>
+        listener не запущен (функция выключена или группа не применена)
+      </template>
     </div>
-    <UiBanner
-      v-if="state.ipv6 && !state.ipv6.ok"
-      kind="warn"
-      :text="'IPv6 пула недоступен: ' + (state.ipv6.detail || 'проба не прошла') + ' - подмена может не работать, проверьте, что пул включён и WAN dual-stack.'"
-    />
-    <UiBanner
-      v-if="state.relay?.lastError"
-      kind="err"
-      :text="'Последняя ошибка: ' + state.relay.lastError"
-    />
   </template>
 </template>
 

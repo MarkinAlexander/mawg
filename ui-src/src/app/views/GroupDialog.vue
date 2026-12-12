@@ -12,6 +12,7 @@ import {
   parseSources, POLICY_HINTS, POLICY_OPTIONS, setSegmentSource, sourceCoversRouter,
   srcListInitial, srcModeHints, SRC_MODE_OPTIONS, srcModeInitial,
 } from './groupsLogic'
+import GroupOverrideSection from './GroupOverrideSection.vue'
 
 // Диалог группы (легаси editGroupDlg 1364 + egSave 2127): база (имя/цвет/
 // интерфейс, у каскадной залочен), источники (режимы all/all+router/list -
@@ -52,6 +53,9 @@ const isCascade = computed(() => !!props.group?.cascade);
 // правки маршрута здесь он перезапишет в течение минуты
 const inBundle = computed(() => !!props.group?.bundle);
 const isBlock = computed(() => iface.value === 'blackhole');
+// IP Override (форк rev27+): секция в настройках группы; каскадные и
+// блокирующие группы - служебные/тупиковые, подмена им не нужна
+const showOverride = computed(() => state.overrideCapable && !isCascade.value && !isBlock.value && !!props.group);
 const srcSupported = computed(() => state.sourcesCapable);
 const srcHints = computed(() => srcModeHints(state.localOnlyCapable));
 const srcVisible = computed(() => !isCascade.value && srcSupported.value);
@@ -259,6 +263,12 @@ async function save(): Promise<void> {
     <UiHint
       v-else
       text="Блокировка (blackhole): трафик группы отбрасывается - ни в туннель, ни напрямую. Политика на случай пропажи канала не применяется."
+    />
+
+    <GroupOverrideSection
+      v-if="showOverride"
+      :group-id="props.group?.id || ''"
+      :open="open"
     />
     <template #footer>
       <UiButton @click="open = false">

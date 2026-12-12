@@ -1,40 +1,21 @@
-// IP Override (Native Relay, этап 1): типы и шаблон Telegram IPv6.
+// IP Override (Native Relay): типы и шаблон Telegram IPv6.
 // Чистая логика - тесты в overrideLogic.test.ts.
+//
+// Исполнительная часть перенесена в MagiTrickle (форк rev27+): правила
+// живут в модели группы MT (Group.ipOverride), панель только управляет
+// через /mt/groups/{id}/override. Здесь - только данные шаблона и тип
+// правила; разбор JSON sing-box делает сервер (POST .../override/import):
+// валидация параметров - на бэкенде (MAWG быстро + MT авторитетно).
 //
 // Шаблон (§10 ТЗ): соответствия адресов Telegram его дата-центров
 // IPv6-адресам в исходном порядке; после применения редактируется
 // как обычные правила. Специфичная логика Telegram в relay не
-// зашита - это только данные для таблицы пула.
-// Разбор JSON sing-box делает сервер (POST /override/import):
-// валидация параметров и конфликтов - на бэкенде.
+// зашита - это только данные для таблицы группы.
 
 export interface OverrideRule {
   on?: boolean;
   sources: string[];
   target: string;
-}
-
-export interface RelaySnapshot {
-  running: boolean;
-  port: number;
-  active: number;
-  ok: number;
-  failed: number;
-  pools?: string[];
-  lastError?: string;
-}
-
-export interface V6Status {
-  ok: boolean;
-  detail?: string;
-  at?: string;
-}
-
-export interface OverrideState {
-  enabled: boolean;
-  rules: OverrideRule[];
-  relay?: RelaySnapshot;
-  ipv6?: V6Status;
 }
 
 export function telegramTemplate(): OverrideRule[] {
