@@ -26,5 +26,10 @@ func ValidProbeTarget(target string) bool {
 		u, err := url.Parse(target)
 		return err == nil && u.Host != ""
 	}
-	return ValidProbeHost(target)
+	ip := net.ParseIP(target)
+	if ip == nil || ip.To4() != nil {
+		return ValidProbeHost(target)
+	}
+	return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() &&
+		!ip.IsMulticast() && !ip.IsUnspecified()
 }

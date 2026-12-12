@@ -1,11 +1,21 @@
 package platform
 
 import (
+	"net"
 	"time"
 
 	"mawg/internal/store"
 	"mawg/internal/wgconf"
 )
+
+// PingArgs keeps interface probes on the requested address family.
+func PingArgs(device, target string) []string {
+	args := []string{"-I", device, "-c", "1", "-W", "2", target}
+	if ip := net.ParseIP(target); ip != nil && ip.To4() == nil {
+		args = append([]string{"-6"}, args...)
+	}
+	return args
+}
 
 type TunnelStatus struct {
 	LinkUp       bool

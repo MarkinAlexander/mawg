@@ -32,3 +32,16 @@ func TestCreatePoolRejectsBadProbe(t *testing.T) {
 		t.Fatal("update with private probe host must be rejected")
 	}
 }
+
+func TestValidProbeTargetAllowsPublicIPv6(t *testing.T) {
+	for _, target := range []string{"2001:4860:4860::8888", "2606:4700:4700::1111"} {
+		if !ValidProbeTarget(target) {
+			t.Fatalf("%s must be valid", target)
+		}
+	}
+	for _, target := range []string{"::1", "fe80::1", "fd00::1"} {
+		if ValidProbeTarget(target) {
+			t.Fatalf("%s must be invalid", target)
+		}
+	}
+}

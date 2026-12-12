@@ -272,6 +272,20 @@ func TestBuildConfigDualStack(t *testing.T) {
 	}
 }
 
+func TestBuildConfigSelectiveIPv6DoesNotBecomeFullTunnel(t *testing.T) {
+	priv, _, err := GenerateKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := BuildConfig(priv, "172.16.0.2", "2606:4700::2", validKey(0), DomainEndpoint+":500", []string{"203.0.113.0/24"})
+	if strings.Contains(string(raw), "::/0") {
+		t.Fatalf("selective IPv4 AllowedIPs unexpectedly gained full IPv6 route: %s", raw)
+	}
+	if !strings.Contains(string(raw), "AllowedIPs = 203.0.113.0/24") {
+		t.Fatalf("selective AllowedIPs changed: %s", raw)
+	}
+}
+
 // TestBuildConfigAWGVariant - простой конфиг парсится без AWG-полей,
 // вариант с полями - с ними (и значения - прозрачная обфускация).
 func TestBuildConfigAWGVariant(t *testing.T) {

@@ -581,7 +581,7 @@ func (b *Backend) Probe(pool store.Pool, host string) (bool, int, error) {
 }
 
 func (b *Backend) ProbeDevice(device, target string) (bool, int) {
-	cmd := prep(exec.Command("ping", "-I", device, "-c", "1", "-W", "2", target))
+	cmd := prep(exec.Command("ping", platform.PingArgs(device, target)...))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return false, 0

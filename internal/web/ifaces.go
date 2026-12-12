@@ -204,7 +204,7 @@ func parseProbeBody(r *http.Request) (*store.ProbeConfig, error) {
 		return nil, nil
 	}
 	if !store.ValidProbeTarget(req.Target) {
-		return nil, fmt.Errorf("цель пробы должна быть публичным IPv4 или http(s) URL")
+		return nil, fmt.Errorf("цель пробы должна быть публичным IPv4/IPv6 или http(s) URL")
 	}
 	norm := req.Normalized()
 	return &norm, nil

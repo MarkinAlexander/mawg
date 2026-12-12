@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"mawg/internal/store"
 	"mawg/internal/wgconf"
 )
 
@@ -166,13 +167,8 @@ func TestLanSegments(t *testing.T) {
 // проставляются), v6 с собственным префиксом - как есть.
 func TestAddressStepsDualStack(t *testing.T) {
 	v4only := addressSteps("Wireguard3", wgconf.Config{Addresses: []string{"172.16.0.2"}})
-	if len(v4only) != 2 || v4only[1] != "interface Wireguard3 ip address 172.16.0.2/32" {
+	if len(v4only) != 3 || v4only[1] != "interface Wireguard3 ip address 172.16.0.2/32" || v4only[2] != "interface Wireguard3 no ipv6 address" {
 		t.Fatalf("IPv4-only шаги: %v", v4only)
-	}
-	for _, s := range v4only {
-		if strings.Contains(s, "ipv6") {
-			t.Fatalf("IPv4-only не должен нести ipv6: %v", v4only)
-		}
 	}
 	dual := addressSteps("Wireguard3", wgconf.Config{Addresses: []string{"172.16.0.2/32", "2606:4700:110:8b74::1"}})
 	want := []string{
@@ -187,5 +183,82 @@ func TestAddressStepsDualStack(t *testing.T) {
 	pfx := addressSteps("Wireguard9", wgconf.Config{Addresses: []string{"2001:db8::1/64"}})
 	if len(pfx) != 2 || pfx[1] != "interface Wireguard9 ipv6 address 2001:db8::1/64" {
 		t.Fatalf("v6 с префиксом: %v", pfx)
+	}
+}
+
+func TestAllowedIPStepsClearsStaleIPv6(t *testing.T) {
+	peer := "interface Wireguard3 wireguard peer PUB"
+	got := allowedIPSteps(peer, []string{"0.0.0.0/0", "2001:db8::/32", "2001:db8:1::/48"})
+	want := []string{
+		peer + " no allow-ips ::/0",
+		peer + " allow-ips 2001:db8::/32",
+		peer + " allow-ips 2001:db8:1::/48",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("allowed IP steps = %v, want %v", got, want)
+	}
+	got = allowedIPSteps(peer, []string{"0.0.0.0/0"})
+	if len(got) != 1 || got[0] != peer+" no allow-ips ::/0" {
+		t.Fatalf("IPv4-only update must clear stale IPv6 route: %v", got)
+	}
+}
+
+func TestApplyReplacesExistingPeerToClearStaleAllowedIPs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"Wireguard0","wireguard":{"peer":[{"public-key":"PUB"}]}}`))
+	}))
+	defer server.Close()
+	oldBase := rciBase
+	rciBase = server.URL
+	t.Cleanup(func() { rciBase = oldBase })
+	var commands []string
+	b := &Backend{ndmcFn: func(command string) (string, error) {
+		commands = append(commands, command)
+		return "", nil
+	}}
+	err := b.Apply(store.Pool{
+		Name: "test",
+		Settings: store.PoolSettings{KeeneticSlot: "Wireguard0"},
+	}, wgconf.Config{
+		PrivateKey: "PRIVATE",
+		Peer: wgconf.Peer{PublicKey: "PUB", EndpointHost: "192.0.2.1", EndpointPort: 51820},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "interface Wireguard0 no wireguard peer PUB"
+	for _, command := range commands {
+		if command == want {
+			return
+		}
+	}
+	t.Fatalf("Apply did not remove the existing peer before re-adding it; commands: %v", commands)
+}
+
+func TestApplyFailsClosedWhenExistingPeerStateCannotBeRead(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	oldBase := rciBase
+	rciBase = server.URL
+	t.Cleanup(func() { rciBase = oldBase })
+	var commands []string
+	b := &Backend{ndmcFn: func(command string) (string, error) {
+		commands = append(commands, command)
+		return "", errors.New("state unavailable")
+	}}
+	err := b.Apply(store.Pool{
+		Name: "test",
+		Settings: store.PoolSettings{KeeneticSlot: "Wireguard0"},
+	}, wgconf.Config{
+		PrivateKey: "PRIVATE",
+		Peer: wgconf.Peer{PublicKey: "PUB", EndpointHost: "192.0.2.1", EndpointPort: 51820},
+	})
+	if err == nil {
+		t.Fatal("Apply continued without reading the existing peer state")
+	}
+	if len(commands) != 1 || commands[0] != "show interface Wireguard0" {
+		t.Fatalf("Apply attempted configuration without a readable current state: %v", commands)
 	}
 }

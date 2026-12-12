@@ -19,11 +19,9 @@ const (
 // BuildConfig - текст конфига: адреса из ответа регистрации (IPv4 обязателен,
 // IPv6 - если Cloudflare его выдал), пир - Cloudflare из того же ответа.
 // allowedIPs пустым не бывает (AllowedIPs ставит дефолт). Dual-stack:
-// IPv6-адрес уходит во вторую строку Address через запятую, и в AllowedIPs
-// добавляется ::/0 - иначе внутри туннеля IPv6-трафик не маршрутизируется
-// (нативные интерфейсы и wg-quick берут маршруты из AllowedIPs). Без
-// IPv6-адреса конфиг остаётся ровно прежним (обратная совместимость с
-// IPv4-only регистрациями).
+// IPv6-адрес уходит во вторую строку Address через запятую; для полного
+// туннеля в AllowedIPs добавляется ::/0. Выборочные AllowedIPs не расширяются
+// автоматически. Без IPv6-адреса конфиг остаётся прежним.
 func BuildConfig(private, addressV4, addressV6, peerPublic, endpoint string, allowedIPs []string) []byte {
 	addr := addressV4
 	if addressV6 != "" {
@@ -41,7 +39,8 @@ func BuildConfig(private, addressV4, addressV6, peerPublic, endpoint string, all
 			withV6 = true
 		}
 	}
-	if addressV6 != "" && !withV6 {
+	fullTunnel := len(allowedIPs) == 0 || (len(allowedIPs) == 1 && allowedIPs[0] == "0.0.0.0/0")
+	if addressV6 != "" && fullTunnel && !withV6 {
 		ips = append(ips, "::/0")
 	}
 	var b strings.Builder
