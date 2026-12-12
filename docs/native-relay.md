@@ -60,29 +60,39 @@ MAWG (прокси и валидация):
 - `GET  /api/v1/mt/groups/{id}/override` - конфигурация группы;
 - `PUT  /api/v1/mt/groups/{id}/override` - полная замена (валидация адресов,
   порядка и конфликтов CIDR между группами выполняется до отправки в MT);
+  при выключенном autosave запись попадает в общий черновик групп;
 - `POST /api/v1/mt/groups/{id}/override/import` - JSON sing-box
-  route-options (`ip_cidr` + `override_address`); неподдерживаемые
-  параметры и действия отклоняются, не игнорируются;
+  route-options (`ip_cidr` + `override_address`); импорт проходит тот же
+  autosave/draft/apply/discard lifecycle; неподдерживаемые параметры и
+  некорректные типы действий отклоняются, не игнорируются;
 - `GET  /api/v1/relay/status` - прокси MT;
 - `/api/v1/mt/groups` отдаёт `overrideCapable` - UI скрывает функцию на
   старых ревизиях MT (rev26 и ниже отвечают 409 с пояснением, старому API
   поле `ipOverride` не отправляется).
 
-UI: секция «IP Override» в диалоге настроек группы
-(`GroupOverrideSection.vue`): таблица правил с порядком, шаблон Telegram
-IPv6, импорт JSON, вкл/выкл, статус relay по группе. Каскадные и
-блокирующие группы секцию не показывают.
+Секция «IP Override» в диалоге настроек группы (`GroupOverrideSection.vue`):
+таблица правил с порядком, шаблон Telegram IPv6, импорт JSON, вкл/выкл,
+статус relay по группе. Выключенное состояние сохраняется с таблицей правил;
+автосохранение и ручной draft/apply/discard используют общий механизм групп.
+Каскадные и блокирующие группы секцию не показывают.
 
 ## 4. IPv6 в нативных WG/AWG (остаётся в MAWG)
 
-- `warp.BuildConfig` принимает `addressV6`; при наличии v6-адреса
-  AllowedIPs включает `::/0` (полный туннель).
-- Keenetic: `addressSteps` применяет `interface <slot> ipv6 address
-  <cidr>` и peer `allow-ips ::/0` (NDM-команды проверены live на
-  5.2 Beta 1, включая идемпотентное `no ipv6 address`).
+- `warp.BuildConfig` принимает `addressV6`; `::/0` добавляется только для
+  полного туннеля (пустой AllowedIPs или только `0.0.0.0/0`). Выборочные
+  AllowedIPs не расширяются автоматически.
+- Keenetic: переход dual-stack → IPv4-only очищает прежний IPv6-адрес;
+  при Apply существующие WG peers удаляются и заново создаются из актуального
+  конфига, что очищает устаревшие IPv6 AllowedIPs. Парсер перебирает все
+  валидные IPv6 CIDR, а не только первый `::...` элемент. Множественные
+  AllowedIPs на актуальном firmware требуют live-проверки.
 - OpenWrt: Apply уже перебирает `cfg.Addresses` и `Peer.AllowedIPs`.
-- Обратная совместимость: IPv4-only конфиги и регистрации не меняют
-  поведение.
+- IPv6-проба переиспользует существующий interface-probe cache/status
+  rotator и запускает `ping -6 -I <device>` для IPv6 literal; её статус
+  отображается в существующей вкладке интерфейсов. Она не зависит от
+  Native Relay или global per-target routes.
+- Обратная совместимость: выборочный IPv4-only AllowedIPs и IPv4-only
+  регистрации не расширяются до полного туннеля.
 
 ## 5. Платформенная эмпирика (унаследовано от прежней реализации MAWG)
 
@@ -138,12 +148,25 @@ IPv6, импорт JSON, вкл/выкл, статус relay по группе. 
   API-модель группы.
 - Юнит-тесты MAWG: парсинг и валидация правил, конфликт CIDR между
   группами, гейт ревизии MT, round-trip PUT/GET, импорт sing-box.
-- UI: `overrideLogic.test.ts` (шаблон Telegram).
+- UI: `overrideLogic.test.ts`, `GroupOverrideSection.test.ts` (coverage
+  обычных подсетей, CIDR, конфликтующий broad override, draft/save и toggle).
+- Проверка UI: весь Vitest suite прошёл — 60 файлов, 595 тестов; production
+  build прошёл. Vite сообщил о chunk-size warning для app bundle.
+- Go-пакеты `internal/platform`, `keenetic`, `openwrt`, `store`, `warp`,
+  `wgconf` и выбранные web-тесты override/draft прошли. Полный `go test ./...`
+  на Windows остановился только на symlink privilege checks в
+  `internal/singbox` и `internal/web/TestMTLogMigrate`.
 - Кросс-сборка MagiTrickle: mips, mipsle, mips64, 386, arm, arm64,
   riscv64, amd64.
-- **Не выполнено (нужно оборудование)**: live-проверка новой интеграции
+- **Не выполнено (нужно оборудование/совместимый MT)**: live-проверка новой интеграции
   на Keenetic и OpenWrt (перехват, маршрутизация, перезагрузка, ротация,
   фоллбек, отсутствие утечек в WAN) - до этого функция считается beta.
+- Read-only SSH обнаружил Keenetic/NDM на `192.168.1.1`, но там установлен
+  MagiTrickle `0.8.2-rev26-mawg-dev`; IP Override требует rev27+. Доступный
+  по SSH-ключу OpenWrt не найден (`192.168.10.1` отверг ключ/порт). Бинарники
+  не заменялись, настройки и firewall на роутере не менялись.
+- Производительность (CPU/RAM/fd/goroutines/throughput/Netfilter count)
+  до/после не измерялась; unit-тесты и кросс-сборки не являются hardware benchmark.
 
 ## 8. План этапов 2-3 (не реализовано)
 
