@@ -53,19 +53,44 @@ export function telegramCoverageGaps(template: OverrideRule[], ordinaryRules: Or
     .filter((source) => !coveredBy.some((rule) => cidrCovers(rule, source)));
 }
 
-/** Remove sources covered by an active override rule with the same target. */
-export function missingTelegramRules(template: OverrideRule[], existing: OverrideRule[]): OverrideRule[] {
-  const out: OverrideRule[] = [];
-  for (const rule of template) {
-    const sources = rule.sources.filter((source) =>
-      !existing.some((r) => r.on !== false && r.target.trim().toLowerCase() === rule.target.toLowerCase() &&
-        r.sources.some((range) => cidrCovers(range, source))) &&
-      !out.some((added) => added.target.toLowerCase() === rule.target.toLowerCase() &&
-        added.sources.some((range) => cidrCovers(range, source))),
-    );
-    if (sources.length) out.push({ ...rule, sources });
-  }
-  return out;
+function samePrefix(a: string, b: string): boolean {
+  return cidrCovers(a, b) && cidrCovers(b, a);
+}
+
+function overlaps(a: string, b: string): boolean {
+  return cidrCovers(a, b) || cidrCovers(b, a);
+}
+
+function sameTarget(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+/** Put all standard rows in source order; keep non-template user rows after. */
+export function mergeTelegramRules(template: OverrideRule[], existing: OverrideRule[]): OverrideRule[] {
+  const rows = template.map((r) => ({ ...r, on: true, sources: [...r.sources] }));
+  const rest = existing.flatMap((rule) => {
+    const sources = rule.sources.filter((source) => !(rule.on !== false && template.some((row) =>
+      sameTarget(row.target, rule.target) && row.sources.some((range) => samePrefix(range, source)),
+    )));
+    return sources.length ? [{ ...rule, sources }] : [];
+  });
+  return [...rows, ...rest];
+}
+
+/** Find active user rules that overlap template sources with a different target. */
+export function telegramOverrideConflicts(template: OverrideRule[], existing: OverrideRule[]): OverrideRule[] {
+  return existing.filter((rule) => rule.on !== false && rule.sources.some((source) =>
+    template.some((row) => !sameTarget(rule.target, row.target) &&
+      row.sources.some((range) => overlaps(source, range))),
+  ));
+}
+
+export function sameOverrideRules(a: OverrideRule[], b: OverrideRule[]): boolean {
+  return a.length === b.length && a.every((r, i) => {
+    const other = b[i];
+    return r.on !== false === (other.on !== false) && sameTarget(r.target, other.target) &&
+      r.sources.length === other.sources.length && r.sources.every((source, j) => samePrefix(source, other.sources[j]));
+  });
 }
 
 export function telegramTemplate(): OverrideRule[] {

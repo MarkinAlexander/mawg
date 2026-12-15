@@ -50,8 +50,9 @@ MagiTrickle (Data Plane, rev27+):
   `OverrideRule{On *bool (nil = включено), Sources []string, Target string}`;
   отсутствие поля в запросе старого клиента сохраняет существующую
   конфигурацию (nil-семантика), пустой список правил выключает функцию;
-- `GET /api/v1/relay/status` - `{Running, Active, OK, Failed, Groups[{GroupId, Port, Active, OK, Failed}]}`
-  (формат `relay.ServerStatus`; суммарные счётчики + по группам);
+- `GET /api/v1/relay/status` - `{Running, Active, OK, Failed, Groups[{GroupId, Port, Active, OK, Failed, ApplyError}]}`
+  (формат `relay.ServerStatus`; суммарные счётчики + по группам, включая
+  причину неуспешного применения IP Override);
 - порт listener'а стабилен для группы (`relay.DefaultPort = 9050`);
 - статус поддержки: `GET /api/v1/version` (`0.8.2-rev27-mawg-dev` и выше).
 
@@ -64,7 +65,9 @@ MAWG (прокси и валидация):
 - `POST /api/v1/mt/groups/{id}/override/import` - JSON sing-box
   route-options (`ip_cidr` + `override_address`); импорт проходит тот же
   autosave/draft/apply/discard lifecycle; неподдерживаемые параметры и
-  некорректные типы действий отклоняются, не игнорируются;
+  некорректные типы действий отклоняются, не игнорируются. `?preview=true`
+  проверяет существование группы в текущем черновике/снапшоте и возвращает
+  разбор без сохранения;
 - `GET  /api/v1/relay/status` - прокси MT;
 - `/api/v1/mt/groups` отдаёт `overrideCapable` - UI скрывает функцию на
   старых ревизиях MT (rev26 и ниже отвечают 409 с пояснением, старому API
@@ -72,8 +75,9 @@ MAWG (прокси и валидация):
 
 Секция «IP Override» в диалоге настроек группы (`GroupOverrideSection.vue`):
 таблица правил с порядком, шаблон Telegram IPv6, импорт JSON, вкл/выкл,
-статус relay по группе. Выключенное состояние сохраняется с таблицей правил;
-автосохранение и ручной draft/apply/discard используют общий механизм групп.
+статус relay по группе и причина ошибки применения, если MT её сообщает.
+Выключенное состояние сохраняется с таблицей правил; автосохранение и ручной
+draft/apply/discard используют общий механизм групп.
 Каскадные и блокирующие группы секцию не показывают.
 
 ## 4. IPv6 в нативных WG/AWG (остаётся в MAWG)
@@ -150,14 +154,13 @@ MAWG (прокси и валидация):
   группами, гейт ревизии MT, round-trip PUT/GET, импорт sing-box.
 - UI: `overrideLogic.test.ts`, `GroupOverrideSection.test.ts` (coverage
   обычных подсетей, CIDR, конфликтующий broad override, draft/save и toggle).
-- Проверка UI: весь Vitest suite прошёл — 60 файлов, 595 тестов; production
-  build прошёл. Vite сообщил о chunk-size warning для app bundle.
-- Go-пакеты `internal/platform`, `keenetic`, `openwrt`, `store`, `warp`,
-  `wgconf` и выбранные web-тесты override/draft прошли. Полный `go test ./...`
-  на Windows остановился только на symlink privilege checks в
-  `internal/singbox` и `internal/web/TestMTLogMigrate`.
-- Кросс-сборка MagiTrickle: mips, mipsle, mips64, 386, arm, arm64,
-  riscv64, amd64.
+- Проверено в текущей итерации: `overrideLogic.test.ts` и
+  `GroupOverrideSection.test.ts` — 14/14; focused Go override/draft/preview
+  tests в `internal/web` — PASS. Добавлена проверка 404 для preview
+  неизвестной группы; preview по-прежнему не мутирует группу.
+- Ранее выполнялись production build, полный UI suite и кросс-сборка MT для
+  mips, mipsle, mips64, 386, arm, arm64, riscv64 и amd64; эти прогоны после
+  текущих правок не повторялись.
 - **Не выполнено (нужно оборудование/совместимый MT)**: live-проверка новой интеграции
   на Keenetic и OpenWrt (перехват, маршрутизация, перезагрузка, ротация,
   фоллбек, отсутствие утечек в WAN) - до этого функция считается beta.

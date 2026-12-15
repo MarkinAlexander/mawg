@@ -3,6 +3,7 @@ import { nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import GroupOverrideSection from './GroupOverrideSection.vue'
 import { useGroups } from '../../stores/groups'
+import { cidrCovers } from './overrideLogic'
 
 const { confirmMock } = vi.hoisted(() => ({ confirmMock: vi.fn() }))
 vi.mock('../../stores/confirm', () => ({ useConfirm: () => ({ confirm: confirmMock }) }))
@@ -56,18 +57,17 @@ describe('GroupOverrideSection', () => {
   })
 
   it('предлагает добавить непокрытые подсети классификации только по подтверждению', async () => {
+    let saved: { rules: unknown[]; addGroupSubnets?: string[] } | undefined
     const fetchMock = vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
-      if (url.endsWith('/override') && init?.method !== 'PUT') {
+      if (url.endsWith('/override') && init?.method === 'PUT') {
+        saved = JSON.parse(init.body || '{}')
+        return new Response(JSON.stringify({ saved: true }), { status: 200 })
+      }
+      if (url.endsWith('/override')) {
         return new Response(JSON.stringify({ enabled: true, rules: [] }), { status: 200 })
       }
       if (url.endsWith('/relay/status')) {
         return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
-      }
-      if (url.endsWith('/mt/groups/g1/rules/import') && init?.method === 'POST') {
-        const body = JSON.parse(init.body || '{}')
-        expect(body.type).toBe('subnet')
-        expect(body.text).toContain('149.154.175.100/32')
-        return new Response(JSON.stringify({ added: 1 }), { status: 200 })
       }
       return new Response(JSON.stringify({}), { status: 200 })
     })
@@ -78,10 +78,58 @@ describe('GroupOverrideSection', () => {
     await w.setProps({ open: true })
     await vi.waitFor(() => expect(w.findAll('button').some((b) => b.text().includes('Telegram'))).toBe(true))
     await w.findAll('button').find((b) => b.text().includes('Telegram'))!.trigger('click')
-    await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => (c[0] as string).endsWith('/mt/groups/g1/rules/import'))).toBe(true))
     expect(confirmMock).toHaveBeenCalledTimes(2)
     expect(confirmMock.mock.calls[0][0].text).toContain('Не покрыты обычными правилами')
     expect(confirmMock.mock.calls[1][0].text).toContain('149.154.175.100/32')
+    expect(fetchMock.mock.calls.some((c) => (c[0] as string).includes('/rules/import') || c[1]?.method === 'PUT')).toBe(false)
+    await w.findAll('button').find((b) => b.text() === 'Применить')!.trigger('click')
+    await vi.waitFor(() => expect(saved).toBeDefined())
+    expect(saved!.rules).toHaveLength(11)
+    expect(saved!.addGroupSubnets).toContain('149.154.175.100/32')
+    expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'PUT')).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('импортирует JSON только в локальный редактор до общего применения', async () => {
+    let saved: { rules: { sources: string[]; target: string }[] } | undefined
+    const imported = [{ on: true, sources: ['149.154.175.100/32'], target: '2001:b28:f23d:f003::a' }]
+    const fetchMock = vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+      if (url.endsWith('/override') && init?.method === 'PUT') {
+        saved = JSON.parse(init.body || '{}')
+        return new Response(JSON.stringify({ saved: true }), { status: 200 })
+      }
+      if (url.endsWith('/override/import?preview=true')) {
+        return new Response(JSON.stringify({ imported: 1, rules: imported }), { status: 200 })
+      }
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({ enabled: true, rules: [] }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.findAll('button').some((b) => b.text() === 'импорт JSON')).toBe(true))
+    await w.findAll('button').find((b) => b.text() === 'импорт JSON')!.trigger('click')
+    await w.find('textarea').setValue(JSON.stringify([{
+      ip_cidr: ['149.154.175.100/32'],
+      action: 'route-options',
+      override_address: '2001:b28:f23d:f003::a',
+    }]))
+    await w.findAll('button').find((b) => b.text() === 'Загрузить в редактор')!.trigger('click')
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some((c) => (c[0] as string).endsWith('/override/import?preview=true'))).toBe(true))
+    expect(fetchMock.mock.calls.some((c) => (c[0] as string).includes('/override/import') && !(c[0] as string).endsWith('?preview=true'))).toBe(false)
+    expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PUT')).toBe(false)
+    await vi.waitFor(() => expect(w.findAll('input').some((input) =>
+      (input.element as HTMLInputElement).value === imported[0].target,
+    )).toBe(true))
+    await w.findAll('button').find((b) => b.text() === 'Применить')!.trigger('click')
+    await vi.waitFor(() => expect(saved).toBeDefined())
+    expect(saved!.rules).toEqual(imported)
     w.unmount()
   })
 
@@ -122,6 +170,66 @@ describe('GroupOverrideSection', () => {
       sources: ['149.154.175.100/32'],
       target: '2001:b28:f23d:f003::a',
     })
+    w.unmount()
+  })
+
+  it('сохраняет точное Telegram-соответствие выше широкой подсети шаблона', async () => {
+    let saved: { rules: { on: boolean; sources: string[]; target: string }[] } | undefined
+    const fetchMock = vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+      if (url.endsWith('/override') && init?.method === 'PUT') {
+        saved = JSON.parse(init.body || '{}')
+        return new Response(JSON.stringify({ saved: true }), { status: 200 })
+      }
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({
+          enabled: true,
+          rules: [{ on: true, sources: ['149.154.175.100/32'], target: '2001:b28:f23d:f003::a' }],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
+      }
+      if (url.endsWith('/mt/groups')) {
+        return new Response(JSON.stringify({ available: true, groups: [], autoSave: true, draft: { active: false, dirty: 0 } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    useGroups().state.groups = [{ id: 'g1', rules: [{ type: 'subnet', rule: '0.0.0.0/0', enable: true }] }] as never
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.findAll('button').some((b) => b.text().includes('Telegram'))).toBe(true))
+    await w.findAll('button').find((b) => b.text().includes('Telegram'))!.trigger('click')
+    await w.findAll('button').find((b) => b.text() === 'Применить')!.trigger('click')
+    await vi.waitFor(() => expect(saved).toBeDefined())
+    const firstMatch = saved!.rules.find((rule) =>
+      rule.on && rule.sources.some((source) => cidrCovers(source, '149.154.175.100/32')))
+    expect(firstMatch?.target).toBe('2001:b28:f23d:f003::a')
+    w.unmount()
+  })
+
+  it('показывает причину неуспешного применения relay-группы', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({ enabled: true, rules: [] }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        return new Response(JSON.stringify({
+          running: false,
+          groups: [{ groupId: 'g1', applyError: 'listen tcp: address already in use' }],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/mt/groups')) {
+        return new Response(JSON.stringify({ available: true, groups: [], autoSave: true, draft: { active: false, dirty: 0 } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.text()).toContain('listen tcp: address already in use'))
     w.unmount()
   })
 })

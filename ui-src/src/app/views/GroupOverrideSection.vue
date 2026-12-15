@@ -7,7 +7,7 @@ import { useConfirm } from '../../stores/confirm';
 import { useGroups } from '../../stores/groups';
 import type { MtDraft, RelayStatusRes } from '../../api/types';
 import { splitIps } from './poolSettingsLogic';
-import { missingTelegramRules, telegramCoverageGaps, telegramTemplate } from './overrideLogic';
+import { mergeTelegramRules, sameOverrideRules, telegramCoverageGaps, telegramOverrideConflicts, telegramTemplate } from './overrideLogic';
 
 // Секция «IP Override» в настройках группы (перенос Native Relay в
 // MagiTrickle, ТЗ §15): правила подмены адреса назначения живут в модели
@@ -32,9 +32,11 @@ const drafts = ref<OverrideRuleView[]>([]);
 const showImport = ref(false);
 const importText = ref('');
 const busy = ref(false);
+const pendingCoverage = ref<string[]>([]);
 const relay = ref<RelayStatusRes | null>(null);
 // группа в списке правил найдена - правило реально исполняется MT
 const listenerUp = ref(false);
+const relayApplyError = ref('');
 
 watch(
   () => props.open,
@@ -67,29 +69,33 @@ async function applyTemplate(): Promise<void> {
     sources: splitIps(r.sourcesText),
     target: r.targetText.trim(),
   }));
-  const missing = missingTelegramRules(template, existing);
-  if (!missing.length) {
+  const merged = mergeTelegramRules(template, existing);
+  if (sameOverrideRules(merged, existing)) {
     if (gaps.length) await offerCoverageRules(gaps);
     push('Шаблон Telegram уже полностью добавлен - дублей нет');
     return;
   }
-  const preview = missing.map((r) => `${r.sources.join(', ')} → ${r.target}`).join('\n');
+  const conflicts = telegramOverrideConflicts(template, existing);
+  const preview = template.map((r) => `${r.sources.join(', ')} → ${r.target}`).join('\n');
+  const conflictText = conflicts.length
+    ? `\n\nШаблон получит приоритет над этими активными правилами:\n${conflicts.map((r) => `${r.sources.join(', ')} → ${r.target}`).join('\n')}`
+    : '';
   const coverage = gaps.length
     ? `\n\nНе покрыты обычными правилами этой группы:\n${gaps.join(', ')}\nПредложим добавить эти подсети отдельным подтверждением.`
     : '\n\nВсе источники шаблона покрыты обычными правилами этой группы.';
   const ok = await confirm({
-    title: 'Добавить Telegram IPv6 шаблон?',
-    text: `Будут добавлены только отсутствующие правила (${missing.length}) в начало таблицы, чтобы они имели приоритет над конфликтующими правилами:\n${preview}${coverage}`,
-    okLabel: 'Добавить',
+    title: 'Применить Telegram IPv6 шаблон?',
+    text: `Полный шаблон из 11 правил будет помещён в начало в исходном порядке. Остальные пользовательские правила сохранятся после шаблона в прежнем порядке:\n${preview}${conflictText}${coverage}`,
+    okLabel: 'Применить шаблон',
   });
   if (!ok) return;
   if (gaps.length) await offerCoverageRules(gaps);
-  drafts.value.unshift(...missing.map((r) => ({
-    on: true,
+  drafts.value = merged.map((r) => ({
+    on: r.on !== false,
     sourcesText: r.sources.join(', '),
     targetText: r.target,
-  })));
-  push(`Добавлено правил Telegram: ${missing.length}; остальные дубли пропущены`);
+  }));
+  push('Telegram IPv6 шаблон подготовлен; нажмите «Применить» для сохранения');
 }
 
 async function offerCoverageRules(gaps: string[]): Promise<void> {
@@ -99,20 +105,8 @@ async function offerCoverageRules(gaps: string[]): Promise<void> {
     okLabel: 'Добавить подсети',
   });
   if (!ok) return;
-  try {
-    const result = await api<{ added: number; draft?: MtDraft }>(
-      'POST',
-      `/mt/groups/${encodeURIComponent(props.groupId)}/rules/import`,
-      { text: gaps.join('\n'), type: 'subnet' },
-    );
-    if (result.draft) groupsState.draft = result.draft;
-    push(groupsState.autoSave
-      ? `Добавлено обычных правил группы: ${result.added}`
-      : `Добавлено в черновик обычных правил группы: ${result.added}`);
-    await refreshGroups(true);
-  } catch (e) {
-    push(e instanceof Error ? e.message : String(e), true);
-  }
+  pendingCoverage.value = [...new Set([...pendingCoverage.value, ...gaps])];
+  push('Подсети подготовлены; нажмите «Применить», чтобы сохранить всё вместе');
 }
 async function doImport(): Promise<void> {
   let parsed: unknown;
@@ -123,19 +117,21 @@ async function doImport(): Promise<void> {
     return;
   }
   try {
-    const r = await api<{ imported: number; draft?: MtDraft }>(
+    const r = await api<{ imported: number; rules: { on?: boolean; sources?: string[]; target?: string }[] }>(
       'POST',
-      `/mt/groups/${encodeURIComponent(props.groupId)}/override/import`,
+      `/mt/groups/${encodeURIComponent(props.groupId)}/override/import?preview=true`,
       parsed,
     );
-    if (r.draft) groupsState.draft = r.draft;
-    push(groupsState.autoSave
-      ? `Импортировано правил: ${r.imported} - IP Override включён`
-      : `Импортировано правил: ${r.imported} - добавлено в черновик`);
+    drafts.value = r.rules.map((rule) => ({
+      on: rule.on !== false,
+      sourcesText: (rule.sources || []).join(', '),
+      targetText: rule.target || '',
+    }));
+    enabled.value = true;
+    pendingCoverage.value = [];
+    push(`Импорт подготовлен в редакторе: ${r.imported} правил; нажмите «Применить» для сохранения`);
     showImport.value = false;
     importText.value = '';
-    await reload();
-    await refreshGroups(true);
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
   }
@@ -147,6 +143,7 @@ async function reload(): Promise<void> {
       `/mt/groups/${encodeURIComponent(props.groupId)}/override`,
     );
     enabled.value = !!st.enabled;
+    pendingCoverage.value = [];
     drafts.value = (st.rules || []).map((r) => ({
       on: r.on !== false,
       sourcesText: (r.sources || []).join(', '),
@@ -163,10 +160,12 @@ async function reloadRelay(): Promise<void> {
     relay.value = st;
     const mine = (st.groups || []).find((g) => g.groupId === props.groupId);
     listenerUp.value = !!mine && st.running;
+    relayApplyError.value = mine?.applyError || '';
   } catch {
     // статус справочный: ошибка опроса не мешает редактировать правила
     relay.value = null;
     listenerUp.value = false;
+    relayApplyError.value = '';
   }
 }
 async function save(): Promise<void> {
@@ -180,17 +179,24 @@ async function save(): Promise<void> {
         sources: splitIps(d.sourcesText),
         target: d.targetText.trim(),
       }));
-    const r = await api<{ saved: boolean; draft?: MtDraft }>(
+    const r = await api<{ saved: boolean; draft?: MtDraft; addedGroupSubnets?: number }>(
       'PUT',
       `/mt/groups/${encodeURIComponent(props.groupId)}/override`,
-      { enabled: enabled.value, rules },
+      {
+        enabled: enabled.value,
+        rules,
+        ...(enabled.value && pendingCoverage.value.length ? { addGroupSubnets: pendingCoverage.value } : {}),
+      },
     );
     if (r.draft) groupsState.draft = r.draft;
+    const addedCoverage = r.addedGroupSubnets || 0;
+    const skippedCoverage = !enabled.value && pendingCoverage.value.length > 0;
+    pendingCoverage.value = [];
     await reload();
     await refreshGroups(true);
     push(groupsState.autoSave
-      ? (enabled.value ? 'IP Override применён MagiTrickle' : 'IP Override выключен')
-      : 'IP Override добавлен в черновик');
+      ? `${enabled.value ? 'IP Override применён MagiTrickle' : 'IP Override выключен'}${addedCoverage ? `; добавлено подсетей: ${addedCoverage}` : ''}${skippedCoverage ? '; подсети не добавлены, так как функция выключена' : ''}`
+      : `IP Override${addedCoverage ? ` и подсети (${addedCoverage})` : ''} добавлен в черновик${skippedCoverage ? '; подсети не добавлены, так как функция выключена' : ''}`);
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
   } finally {
@@ -278,19 +284,19 @@ async function save(): Promise<void> {
         v-model="importText"
         :rows="5"
         mono
-        label="Правила sing-box (route-outbound/route-options): ip_cidr + override_address"
+        label="Правила sing-box (route-outbound/route-options): будут загружены в редактор; сохранение — по кнопке «Применить»"
       />
       <div class="hrow">
         <UiButton
           :busy="busy"
           @click="doImport"
         >
-          Импортировать
+          Загрузить в редактор
         </UiButton>
       </div>
     </template>
     <UiHint
-      text="Порядок правил значим: первое подходящее активное правило побеждает. Шаблон добавляет только отсутствующие правила после подтверждения; до «Применить» ничего не меняется. Исходные адреса - IPv4 (подмена учитывает победившую группу и её источники)."
+      text="Порядок правил значим: первое подходящее активное правило побеждает. Шаблон загружает полный набор из 11 правил в начало в исходном порядке; остальные пользовательские правила сохраняются после него. Шаблон и JSON-импорт меняют только редактор и применяются по кнопке «Применить». Исходные адреса — IPv4 (подмена учитывает победившую группу и её источники)."
     />
     <UiHint
       text="Для пользовательской таблицы IP Override каждый исходный адрес также должен входить в обычные включённые правила этой группы; иначе override не сработает. Источники других групп и их приоритеты не изменяются."
@@ -317,7 +323,9 @@ async function save(): Promise<void> {
         ошибок {{ (relay.groups || []).find((g) => g.groupId === groupId)?.failed ?? 0 }}
       </template>
       <template v-else>
-        listener не запущен (функция выключена или группа не применена)
+        listener не запущен
+        <span v-if="relayApplyError">: {{ relayApplyError }}</span>
+        <span v-else> (функция выключена или группа не применена)</span>
       </template>
     </div>
   </template>

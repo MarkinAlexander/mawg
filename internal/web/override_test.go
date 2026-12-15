@@ -79,9 +79,10 @@ func TestValidateOverrideRules(t *testing.T) {
 // fakeMT - минимальный MagiTrickle: версия, чтение и bulk-запись списка
 // групп (мутация MAWG идёт через GET+PUT, как в боевом клиенте).
 type fakeMTOverrideAPI struct {
-	mu     sync.Mutex
-	groups []magitrickle.Group
-	rev    string
+	mu       sync.Mutex
+	groups   []magitrickle.Group
+	rev      string
+	putCalls int
 }
 
 func (f *fakeMTOverrideAPI) handler() http.Handler {
@@ -96,6 +97,7 @@ func (f *fakeMTOverrideAPI) handler() http.Handler {
 		case http.MethodGet:
 			writeJSON(w, http.StatusOK, map[string]any{"groups": f.groups})
 		case http.MethodPut:
+			f.putCalls++
 			var body struct {
 				Groups []magitrickle.Group `json:"groups"`
 			}
@@ -139,6 +141,80 @@ func newOverrideTestServer(t *testing.T, rev string) (*httptest.Server, *fakeMTO
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, mt
+}
+
+func TestOverridePutCombinesCoverageSubnetsInOneGroupWrite(t *testing.T) {
+	ts, mt := newOverrideTestServer(t, "0.8.2-rev27-mawg-dev")
+	body := `{"enabled":true,"rules":[{"sources":["149.154.175.100/32"],"target":"2001:b28:f23d:f003::a"}],"addGroupSubnets":["149.154.175.100/32"]}`
+	if code, raw := httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/g1/override", body); code != http.StatusOK {
+		t.Fatalf("combined override PUT: %d %s", code, raw)
+	}
+	mt.mu.Lock()
+	group, putCalls := mt.groups[0], mt.putCalls
+	mt.mu.Unlock()
+	if putCalls != 1 {
+		t.Fatalf("expected one atomic group write, got %d", putCalls)
+	}
+	if group.IpOverride == nil || !group.IpOverride.Enabled || len(group.IpOverride.Rules) != 1 {
+		t.Fatalf("override missing from group write: %+v", group.IpOverride)
+	}
+	if len(group.Rules) != 1 || group.Rules[0].Type != "subnet" || group.Rules[0].Rule != "149.154.175.100/32" {
+		t.Fatalf("coverage subnet missing from same group write: %+v", group.Rules)
+	}
+}
+
+func TestOverridePutRejectsCoverageSubnetsWhenOverrideIsDisabled(t *testing.T) {
+	ts, mt := newOverrideTestServer(t, "0.8.2-rev27-mawg-dev")
+	body := `{"enabled":false,"rules":[],"addGroupSubnets":["149.154.175.100/32"]}`
+	if code, raw := httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/g1/override", body); code != http.StatusBadRequest {
+		t.Fatalf("disabled coverage PUT: %d %s", code, raw)
+	}
+	mt.mu.Lock()
+	group, putCalls := mt.groups[0], mt.putCalls
+	mt.mu.Unlock()
+	if putCalls != 0 || len(group.Rules) != 0 || group.IpOverride != nil {
+		t.Fatalf("invalid disabled update mutated MT: writes=%d group=%+v", putCalls, group)
+	}
+}
+
+func TestOverrideImportPreviewDoesNotMutateGroup(t *testing.T) {
+	ts, mt := newOverrideTestServer(t, "0.8.2-rev27-mawg-dev")
+	imp := `[{"ip_cidr":["149.154.175.100/32"],"action":"route-options","override_address":"2001:b28:f23d:f003::a"}]`
+	code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/groups/g1/override/import?preview=true", imp)
+	if code != http.StatusOK {
+		t.Fatalf("preview: %d %s", code, raw)
+	}
+	var got struct {
+		Imported int                         `json:"imported"`
+		Rules    []magitrickle.OverrideRule `json:"rules"`
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Imported != 1 || len(got.Rules) != 1 {
+		t.Fatalf("preview result: %+v", got)
+	}
+	mt.mu.Lock()
+	group, putCalls := mt.groups[0], mt.putCalls
+	mt.mu.Unlock()
+	if putCalls != 0 || group.IpOverride != nil {
+		t.Fatalf("preview mutated MT: putCalls=%d override=%+v", putCalls, group.IpOverride)
+	}
+}
+
+func TestOverrideImportPreviewRejectsUnknownGroup(t *testing.T) {
+	ts, mt := newOverrideTestServer(t, "0.8.2-rev27-mawg-dev")
+	imp := `[{"ip_cidr":["149.154.175.100/32"],"action":"route-options","override_address":"2001:b28:f23d:f003::a"}]`
+	code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/groups/missing/override/import?preview=true", imp)
+	if code != http.StatusNotFound {
+		t.Fatalf("preview for unknown group: %d %s, want 404", code, raw)
+	}
+	mt.mu.Lock()
+	putCalls := mt.putCalls
+	mt.mu.Unlock()
+	if putCalls != 0 {
+		t.Fatalf("unknown-group preview mutated MT: putCalls=%d", putCalls)
+	}
 }
 
 func TestGroupOverrideEndpoints(t *testing.T) {

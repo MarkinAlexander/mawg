@@ -387,3 +387,99 @@ func TestMTDraftRollbackClosesDraft(t *testing.T) {
 	} // группа осталась в исходном включённом состоянии
 
 }
+
+func TestOverridePutCombinesCoverageAndOverrideInDraft(t *testing.T) {
+	ts, mtState, st := newDraftTestServer(t)
+	draftFixture(t, mtState)
+	mtState.mu.Lock()
+	mtState.mtVersion = "0.8.2-rev27-mawg-dev"
+	mtState.mu.Unlock()
+	if err := st.SetAutoSaveMT(false); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"enabled":true,"rules":[{"sources":["149.154.175.100/32"],"target":"2001:b28:f23d:f003::a"}],"addGroupSubnets":["149.154.175.100/32"]}`
+	if code, raw := httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/g1/override", body); code != http.StatusOK {
+		t.Fatalf("combined override draft PUT: %d %s", code, raw)
+	}
+	mtState.mu.Lock()
+	writes := mtState.writes
+	activeGroup := mtState.groups[0]
+	mtState.mu.Unlock()
+	if writes != 0 || len(activeGroup.Rules) != 1 || activeGroup.IpOverride != nil {
+		t.Fatalf("draft update reached active MT: writes=%d group=%+v", writes, activeGroup)
+	}
+	code, raw := httpDo(t, ts.URL, "GET", "/api/v1/mt/groups", "")
+	if code != http.StatusOK {
+		t.Fatalf("get draft groups: %d %s", code, raw)
+	}
+	var view struct {
+		Groups []magitrickle.Group `json:"groups"`
+	}
+	if err := json.Unmarshal([]byte(raw), &view); err != nil {
+		t.Fatal(err)
+	}
+	var draftGroup *magitrickle.Group
+	for i := range view.Groups {
+		if view.Groups[i].ID == "g1" {
+			draftGroup = &view.Groups[i]
+			break
+		}
+	}
+	if draftGroup == nil || draftGroup.IpOverride == nil || !draftGroup.IpOverride.Enabled {
+		t.Fatalf("override missing from draft: %+v", draftGroup)
+	}
+	if len(draftGroup.Rules) != 2 || draftGroup.Rules[1].Type != "subnet" || draftGroup.Rules[1].Rule != "149.154.175.100/32" {
+		t.Fatalf("coverage subnet missing from same draft: %+v", draftGroup.Rules)
+	}
+}
+
+func TestOverridePutAddsMultipleCoverageSubnetsWithUniqueDraftIDs(t *testing.T) {
+	ts, mtState, st := newDraftTestServer(t)
+	draftFixture(t, mtState)
+	mtState.mu.Lock()
+	mtState.mtVersion = "0.8.2-rev27-mawg-dev"
+	mtState.mu.Unlock()
+	if err := st.SetAutoSaveMT(false); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"enabled":true,"rules":[{"sources":["149.154.175.100/32","149.154.175.101/32"],"target":"2001:b28:f23d:f003::a"}],"addGroupSubnets":["149.154.175.100/32","149.154.175.101/32"]}`
+	if code, raw := httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/g1/override", body); code != http.StatusOK {
+		t.Fatalf("combined override draft PUT: %d %s", code, raw)
+	}
+	code, raw := httpDo(t, ts.URL, "GET", "/api/v1/mt/groups", "")
+	if code != http.StatusOK {
+		t.Fatalf("get draft groups: %d %s", code, raw)
+	}
+	var view struct {
+		Groups []magitrickle.Group `json:"groups"`
+	}
+	if err := json.Unmarshal([]byte(raw), &view); err != nil {
+		t.Fatal(err)
+	}
+	var draftGroup *magitrickle.Group
+	for i := range view.Groups {
+		if view.Groups[i].ID == "g1" {
+			draftGroup = &view.Groups[i]
+			break
+		}
+	}
+	if draftGroup == nil || len(draftGroup.Rules) != 3 {
+		t.Fatalf("expected original rule and two coverage subnets, got %+v", draftGroup)
+	}
+	ids := make(map[string]bool, len(draftGroup.Rules))
+	for _, rule := range draftGroup.Rules {
+		if rule.ID == "" || ids[rule.ID] {
+			t.Fatalf("draft rule IDs must be nonempty and unique: %+v", draftGroup.Rules)
+		}
+		ids[rule.ID] = true
+	}
+	if code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/apply-draft", ""); code != http.StatusOK {
+		t.Fatalf("apply multiple-subnet draft: %d %s", code, raw)
+	}
+	mtState.mu.Lock()
+	activeRules := mtState.groups[0].Rules
+	mtState.mu.Unlock()
+	if len(activeRules) != 3 {
+		t.Fatalf("apply wrote %d rules, want 3: %+v", len(activeRules), activeRules)
+	}
+}

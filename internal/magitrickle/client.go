@@ -63,11 +63,12 @@ type OverrideRule struct {
 // RelayGroupStatus - listener одной relay-группы MagiTrickle
 // (GET /api/v1/relay/status, rev27+; формат relay.ServerStatus MT).
 type RelayGroupStatus struct {
-	GroupID string `json:"groupId"`
-	Port    int    `json:"port"`
-	Active  int64  `json:"active"`
-	OK      int64  `json:"ok"`
-	Failed  int64  `json:"failed"`
+	GroupID    string `json:"groupId"`
+	Port       int    `json:"port"`
+	Active     int64  `json:"active"`
+	OK         int64  `json:"ok"`
+	Failed     int64  `json:"failed"`
+	ApplyError string `json:"applyError,omitempty"`
 }
 
 // RelayStatusRes - состояние Native Relay MagiTrickle. Running=false при

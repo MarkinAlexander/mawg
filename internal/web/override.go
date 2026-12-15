@@ -79,8 +79,9 @@ func (s *Server) groupOverridePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Enabled bool                       `json:"enabled"`
-		Rules   []magitrickle.OverrideRule `json:"rules"`
+		Enabled          bool                       `json:"enabled"`
+		Rules            []magitrickle.OverrideRule `json:"rules"`
+		AddGroupSubnets  []string                   `json:"addGroupSubnets,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, fmt.Errorf("некорректный JSON: %w", err))
@@ -90,8 +91,30 @@ func (s *Server) groupOverridePut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if !req.Enabled && len(req.AddGroupSubnets) > 0 {
+		writeErr(w, fmt.Errorf("подсети классификации можно добавить только вместе с включённым IP Override"))
+		return
+	}
+	var addRules []magitrickle.Rule
+	if len(req.AddGroupSubnets) > 0 {
+		var bad int
+		var reasons []string
+		addRules, bad, reasons = magitrickle.ParseImport(strings.Join(req.AddGroupSubnets, "\n"), "subnet", false, false)
+		if bad > 0 || len(addRules) == 0 {
+			writeErr(w, fmt.Errorf("некорректные подсети группы: %s", strings.Join(reasons, "; ")))
+			return
+		}
+		for i := range addRules {
+			ip, network, err := net.ParseCIDR(addRules[i].Rule)
+			if err != nil || ip.To4() == nil || network.IP.To4() == nil {
+				writeErr(w, fmt.Errorf("некорректная IPv4-подсеть группы %q", addRules[i].Rule))
+				return
+			}
+			addRules[i].Enable = true
+		}
+	}
 	draft := !s.autoSaveOn()
-	found, err := s.setGroupOverride(r, id, &magitrickle.GroupOverride{Enabled: req.Enabled, Rules: req.Rules})
+	found, added, err := s.setGroupOverride(r, id, &magitrickle.GroupOverride{Enabled: req.Enabled, Rules: req.Rules}, addRules)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -101,10 +124,10 @@ func (s *Server) groupOverridePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if draft {
-		s.draftResponse(w, http.StatusOK, map[string]any{"saved": true, "group": id})
+		s.draftResponse(w, http.StatusOK, map[string]any{"saved": true, "group": id, "addedGroupSubnets": added})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "group": id})
+	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "group": id, "addedGroupSubnets": added})
 }
 
 // groupOverrideImport - POST /api/v1/groups/{id}/override/import
@@ -138,8 +161,27 @@ func (s *Server) groupOverrideImport(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if r.URL.Query().Get("preview") == "true" {
+		var groups []magitrickle.Group
+		if draft, active := s.draftRead(); active {
+			groups = draft
+		} else {
+			var err error
+			groups, _, err = s.mtSnapshotCached()
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		if _, ok := groupByID(groups, id); !ok {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"imported": len(rules), "rules": rules})
+		return
+	}
 	draft := !s.autoSaveOn()
-	found, err := s.setGroupOverride(r, id, &magitrickle.GroupOverride{Enabled: true, Rules: rules})
+	found, _, err := s.setGroupOverride(r, id, &magitrickle.GroupOverride{Enabled: true, Rules: rules}, nil)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -161,34 +203,54 @@ func (s *Server) groupOverrideImport(w http.ResponseWriter, r *http.Request) {
 // проверки конфликтов CIDR между группами больше нет (§9.2): у групп MT
 // есть приоритеты и ограничения по источникам, один адрес может
 // обрабатываться по-разному для разных клиентов.
-func (s *Server) setGroupOverride(r *http.Request, id string, ov *magitrickle.GroupOverride) (bool, error) {
+func (s *Server) setGroupOverride(r *http.Request, id string, ov *magitrickle.GroupOverride, addRules []magitrickle.Rule) (bool, int, error) {
 	found := false
+	added := 0
+	mutateGroup := func(g *magitrickle.Group, draft bool) {
+		g.IpOverride = ov
+		seen := make(map[string]bool, len(g.Rules)+len(addRules))
+		for _, rule := range g.Rules {
+			seen[rule.Type+" "+rule.Rule] = true
+		}
+		for _, rule := range addRules {
+			key := rule.Type + " " + rule.Rule
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if draft {
+				rule.ID = draftLocalRuleID(g.Rules)
+			}
+			g.Rules = append(g.Rules, rule)
+			added++
+		}
+	}
 	if !s.autoSaveOn() {
 		err := s.draftMutate(r.Context(), func(groups []magitrickle.Group) []magitrickle.Group {
 			for i := range groups {
 				if groups[i].ID != id {
 					continue
 				}
-				groups[i].IpOverride = ov
+				mutateGroup(&groups[i], true)
 				found = true
 				break
 			}
 			return groups
 		})
-		return found, err
+		return found, added, err
 	}
 	err := s.mtApplyGroups(r.Context(), func(groups []magitrickle.Group) bool {
 		for i := range groups {
 			if groups[i].ID != id {
 				continue
 			}
-			groups[i].IpOverride = ov
+			mutateGroup(&groups[i], false)
 			found = true
 			return true
 		}
 		return false
 	})
-	return found, err
+	return found, added, err
 }
 
 // relayStatus - GET /api/v1/relay/status: прокси состояния Native Relay

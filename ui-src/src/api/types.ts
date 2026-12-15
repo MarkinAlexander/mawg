@@ -71,6 +71,7 @@ export interface RelayGroupStatus {
   active: number
   ok: number
   failed: number
+  applyError?: string
 }
 
 export interface RelayStatusRes {
