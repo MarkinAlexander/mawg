@@ -61,6 +61,11 @@ func (s *Server) groupOverrideGet(w http.ResponseWriter, r *http.Request) {
 			out["rules"] = g.IpOverride.Rules
 		}
 	}
+	if s.engine != nil {
+		out["ipv6Status"] = s.engine.IPv6GroupStatus(g)
+	} else {
+		out["ipv6Status"] = "unknown"
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -254,8 +259,7 @@ func (s *Server) setGroupOverride(r *http.Request, id string, ov *magitrickle.Gr
 }
 
 // relayStatus - GET /api/v1/relay/status: прокси состояния Native Relay
-// MagiTrickle (listener'ы, порты, счётчики по группам; §22). При
-// выключенном IP Override Running=false.
+// MagiTrickle (listener'ы, счётчики и активные соединения по группам; §22).
 func (s *Server) relayStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.mtOverrideCapable(r.Context()) {
 		writeErr(w, errOverrideUnsupported)

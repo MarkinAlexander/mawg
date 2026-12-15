@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"regexp"
@@ -31,7 +32,7 @@ var (
 )
 
 type Backend struct {
-	token func() string
+	token  func() string
 	ndmcFn func(string) (string, error)
 	// dumpMu/dump/dumpAt - общий дамп /rci/show/interface с TTL 5с: ротатор,
 	// Slots и ручные статусы дергают его пачками в один цикл - один HTTP к
@@ -846,6 +847,14 @@ var sysTunnelRe = regexp.MustCompile(`^(tun|tap|wg|awg|nwg)[0-9]+$`)
 
 func (b *Backend) SysTunnels() ([]platform.SlotInfo, error) {
 	return sysTunnelsImpl()
+}
+
+func (b *Backend) IPv6Routes() (map[string][]netip.Prefix, error) {
+	out, err := platform.RunBoundedOutput(exec.Command("ip", "-6", "route", "show", "table", "all"), 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return platform.ParseIPv6Routes(out), nil
 }
 
 func sysTunnelsImpl() ([]platform.SlotInfo, error) {

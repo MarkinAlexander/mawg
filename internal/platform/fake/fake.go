@@ -2,6 +2,7 @@ package fake
 
 import (
 	"fmt"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -34,7 +35,9 @@ type Fake struct {
 	TunnelsOverride []platform.SlotInfo
 	// SubnetsOverride - локальные подсети для LocalSubnets; не задан -
 	// метод вернёт ошибку и веб-слой уйдёт в ядерный фолбэк
-	SubnetsOverride []platform.LocalSubnet
+	SubnetsOverride    []platform.LocalSubnet
+	IPv6RoutesOverride map[string][]netip.Prefix
+	IPv6RoutesErr      error
 
 	mtRestarts int
 }
@@ -123,6 +126,15 @@ func (f *Fake) SysTunnels() ([]platform.SlotInfo, error) {
 		return f.TunnelsOverride, nil
 	}
 	return nil, nil
+}
+
+func (f *Fake) IPv6Routes() (map[string][]netip.Prefix, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.IPv6RoutesErr != nil {
+		return nil, f.IPv6RoutesErr
+	}
+	return f.IPv6RoutesOverride, nil
 }
 
 func (f *Fake) ProbeDevice(device, target string) (bool, int) {

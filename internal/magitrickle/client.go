@@ -62,13 +62,22 @@ type OverrideRule struct {
 
 // RelayGroupStatus - listener одной relay-группы MagiTrickle
 // (GET /api/v1/relay/status, rev27+; формат relay.ServerStatus MT).
+// Connections перечисляет только сейчас активные исходящие соединения.
+type RelayConnectionStatus struct {
+	Original string `json:"original"`
+	Target   string `json:"target"`
+	Device   string `json:"device"`
+	Family   string `json:"family"`
+}
+
 type RelayGroupStatus struct {
-	GroupID    string `json:"groupId"`
-	Port       int    `json:"port"`
-	Active     int64  `json:"active"`
-	OK         int64  `json:"ok"`
-	Failed     int64  `json:"failed"`
-	ApplyError string `json:"applyError,omitempty"`
+	GroupID     string                  `json:"groupId"`
+	Port        int                     `json:"port"`
+	Active      int64                   `json:"active"`
+	OK          int64                   `json:"ok"`
+	Failed      int64                   `json:"failed"`
+	ApplyError  string                  `json:"applyError,omitempty"`
+	Connections []RelayConnectionStatus `json:"connections,omitempty"`
 }
 
 // RelayStatusRes - состояние Native Relay MagiTrickle. Running=false при

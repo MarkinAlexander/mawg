@@ -2,6 +2,7 @@ package rotator
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -643,4 +644,120 @@ func TestEmptyPoolStopsTunnel(t *testing.T) {
 	if fb.Downs() != downs+1 {
 		t.Fatal("повторный Down")
 	}
+}
+
+func TestProbedExternalsKeepsIPv4AndIPv6CachesSeparate(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceMode("tun9", store.IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceProbe("tun9", &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "8.8.8.8"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceProbeV6("tun9", &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "2606:4700:4700::1111"}); err != nil {
+		t.Fatal(err)
+	}
+	fb := fake.New()
+	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("::/0 dev tun9")
+	e := New(st, fb, nil)
+	e.refreshProbedExternals()
+	if len(e.probeCache) != 2 {
+		t.Fatalf("expected independent IPv4 and IPv6 probe cache entries, got %d", len(e.probeCache))
+	}
+	targets := map[string]bool{}
+	for _, entry := range e.probeCache {
+		targets[entry.cfg.Target] = true
+	}
+	if !targets["8.8.8.8"] || !targets["2606:4700:4700::1111"] {
+		t.Fatalf("both probe targets must retain cached results, got %v", targets)
+	}
+}
+
+func TestPoolIPv6ProbeDoesNotAffectRotation(t *testing.T) {
+	st, fb, cl := setup(t, store.FallbackDirect)
+	p, ok := st.Pool("proton")
+	if !ok {
+		t.Fatal("pool missing")
+	}
+	p.Settings.ProbeV6 = &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "2606:4700:4700::1111"}
+	if err := st.UpdatePool("proton", p.Settings); err != nil {
+		t.Fatal(err)
+	}
+	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("::/0 dev nwg2")
+	fb.DeviceProbe["nwg2"] = fake.DevProbe{OK: false}
+	e := newEngine(st.Store, fb, cl, "")
+	e.checkPool("proton")
+	before := st.State("proton")
+	cl.Add(20 * time.Second)
+	e.checkPool("proton")
+	after := st.State("proton")
+	if len(e.probeCache) != 1 || e.probeCache[probeCacheKey{device: "nwg2", ipv6: true}].cfg.Target != "2606:4700:4700::1111" {
+		current, _ := st.Pool("proton")
+		t.Fatalf("IPv6 probe was not scheduled independently: cache=%+v settings=%+v state=%+v", e.probeCache, current.Settings.ProbeV6, st.State("proton"))
+	}
+	if after.ConsecFails != before.ConsecFails || after.Rotations != before.Rotations {
+		t.Fatalf("failed IPv6 probe changed pool rotation state: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestDeviceIPv6StatusDistinguishesRouteAndProbeStates(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceMode("tun9", store.IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	fb := fake.New()
+	e := New(st, fb, nil)
+	if got := e.DeviceIPv6Status("tun9"); got != IPv6StatusNotConfigured {
+		t.Fatalf("without IPv6 routes status = %q", got)
+	}
+	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("2001:4860::/32 dev tun9")
+	e.invalidateIPv6Routes()
+	if got := e.DeviceIPv6Status("tun9"); got != "probe_not_configured" {
+		t.Fatalf("configured route without IPv6 probe status = %q", got)
+	}
+	probe := &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "2001:4860:4860::8844"}
+	if err := st.SetIfaceProbeV6("tun9", probe); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.DeviceIPv6Status("tun9"); got != IPv6StatusNotChecked {
+		t.Fatalf("configured probe without a result status = %q", got)
+	}
+	probe = &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "2606:4700:4700::1111"}
+	if err := st.SetIfaceProbeV6("tun9", probe); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.DeviceIPv6Status("tun9"); got != IPv6StatusNoRoute {
+		t.Fatalf("probe outside configured prefix status = %q", got)
+	}
+	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("::/0 dev tun9")
+	e.invalidateIPv6Routes()
+	fb.DeviceProbe["tun9"] = fake.DevProbe{OK: true, RTTms: 40}
+	e.refreshProbeStatus("tun9")
+	waitForIPv6Status(t, e, "tun9", IPv6StatusOK)
+	fb.DeviceProbe["tun9"] = fake.DevProbe{OK: false}
+	e.InvalidateProbeStatus("tun9")
+	waitForIPv6Status(t, e, "tun9", IPv6StatusUnreachable)
+	fb.IPv6RoutesErr = errors.New("route snapshot unavailable")
+	e.invalidateIPv6Routes()
+	if got := e.DeviceIPv6Status("tun9"); got != IPv6StatusUnknown {
+		t.Fatalf("unreadable route snapshot status = %q", got)
+	}
+}
+
+func waitForIPv6Status(t *testing.T, e *Engine, device string, want string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := e.DeviceIPv6Status(device); got == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("IPv6 status did not become %q; got %q", want, e.DeviceIPv6Status(device))
 }

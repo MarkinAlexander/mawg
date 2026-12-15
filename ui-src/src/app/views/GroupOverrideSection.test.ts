@@ -232,4 +232,115 @@ describe('GroupOverrideSection', () => {
     await vi.waitFor(() => expect(w.text()).toContain('listen tcp: address already in use'))
     w.unmount()
   })
+
+  it('показывает статус IPv6 выбранного интерфейса при IPv6-целях', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({ enabled: true, ipv6Status: 'no_route', rules: [
+          { on: true, sources: ['149.154.175.100/32'], target: '2001:4860:4860::8888' },
+        ] }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
+      }
+
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    useGroups().state.groups = [{ id: 'g1', interface: 'nwg7', rules: [] }] as never
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.text()).toContain('нет IPv6-маршрута'))
+    expect(w.text()).toContain('IPv6-цель')
+    w.unmount()
+  })
+
+  it('отличает ненастроенную IPv6-пробу от ещё не проверенной', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({ enabled: true, ipv6Status: 'probe_not_configured', rules: [
+          { on: true, sources: ['192.0.2.1/32'], target: '2606:4700:4700::1111' },
+        ] }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    useGroups().state.groups = [{ id: 'g1', interface: 'warpv6', rules: [] }] as never
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.text()).toContain('IPv6-проба не настроена'))
+    expect(w.text()).toContain('задайте цель, чтобы проверять доступность')
+    w.unmount()
+  })
+
+  it('показывает активное IPv6-соединение relay с оригинальной и целевой адресацией', async () => {
+    let relayReads = 0
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({ enabled: true, ipv6Status: 'ok', rules: [
+          { on: true, sources: ['192.0.2.1/32'], target: '2606:4700:4700::1111' },
+        ] }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        relayReads++
+        const group = relayReads === 1
+          ? { groupId: 'g1', port: 9050, active: 0, ok: 0, failed: 0 }
+          : {
+            groupId: 'g1', port: 9050, active: 1, ok: 1, failed: 0,
+            connections: [{
+              original: '192.0.2.1:443',
+              target: '[2606:4700:4700::1111]:443',
+              device: 'warpv6',
+              family: 'ipv6',
+            }],
+          }
+        return new Response(JSON.stringify({ running: true, groups: [{
+          ...group,
+        }] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    useGroups().state.groups = [{ id: 'g1', interface: 'warpv6', rules: [] }] as never
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.text()).toContain('listener: работает'))
+    expect(w.text()).not.toContain('[2606:4700:4700::1111]:443')
+    await w.findAll('button').find((button) => button.attributes('title') === 'Обновить статус')!.trigger('click')
+    await vi.waitFor(() => expect(w.text()).toContain('[2606:4700:4700::1111]:443'))
+    expect(w.text()).toContain('192.0.2.1:443')
+    expect(w.text()).toContain('IPv6')
+    expect(w.text()).toContain('warpv6')
+    w.unmount()
+  })
+
+  it('сбрасывает IPv6-статус в неопределённый для изменённой черновой цели', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({ enabled: true, ipv6Status: 'ok', rules: [
+          { on: true, sources: ['149.154.175.100/32'], target: '2001:4860:4860::8888' },
+        ] }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    useGroups().state.groups = [{ id: 'g1', interface: 'nwg7', rules: [] }] as never
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.text()).toContain('IPv6 работает'))
+    await w.get('input[placeholder^="цель:"]').setValue('2001:4861::1')
+    expect(w.text()).toContain('IPv6: неизвестно')
+    expect(w.text()).toContain('доступность выбранного интерфейса не удалось определить')
+    w.unmount()
+  })
 })

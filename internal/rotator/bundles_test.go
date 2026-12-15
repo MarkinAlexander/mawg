@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"mawg/internal/magitrickle"
 	"mawg/internal/platform"
 	"mawg/internal/platform/fake"
 	"mawg/internal/store"
@@ -337,5 +338,29 @@ func TestBundleForeignTunnelTrustHysteresis(t *testing.T) {
 	e.checkBundles(true)
 	if state() != "tun9" {
 		t.Fatalf("три ок подряд - возврат на tun9: %s", state())
+	}
+}
+
+func TestBundleDoesNotMoveIPv6GroupToIncapableMember(t *testing.T) {
+	mt, mtURL := newGroupsMT(t, magitrickle.Group{
+		ID: "g1", Name: "ipv6", Interface: "nwg7", Enable: true,
+		IpOverride: &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{{
+			Sources: []string{"149.154.175.100/32"}, Target: "2001:4860:4860::8888",
+		}}},
+	})
+	c := newBundleCase(t, func(fb *fake.Fake) platform.Backend { return fb })
+	c.e = newEngine(c.st, c.fb, c.cl, mtURL)
+	c.fb.IPv6RoutesOverride = platform.ParseIPv6Routes("2001:4860::/32 dev nwg7")
+	bundle := c.st.Bundles()[0]
+	c.st.MutateBundleState(bundle.Name, func(state *store.BundleState) {
+		state.Member = "nwg7"
+	})
+
+	c.e.switchBundle(bundle, "nwg5")
+	if got := mt.group("g1").Interface; got != "nwg7" {
+		t.Fatalf("bundle moved IPv6 group to a member without its route: %q", got)
+	}
+	if got := c.st.BundleState(bundle.Name).Member; got != "nwg7" {
+		t.Fatalf("bundle state changed despite the IPv6 incompatibility: %q", got)
 	}
 }

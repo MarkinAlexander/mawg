@@ -72,6 +72,14 @@ export interface RelayGroupStatus {
   ok: number
   failed: number
   applyError?: string
+  connections?: RelayConnectionStatus[]
+}
+
+export interface RelayConnectionStatus {
+  original: string
+  target: string
+  device: string
+  family: 'ipv4' | 'ipv6'
 }
 
 export interface RelayStatusRes {
@@ -263,6 +271,7 @@ export interface PoolSettings {
   tunName?: string
   source?: string
   probeHost?: string
+  probeV6?: ProbeConfig | null
   probeType?: string
   checkIntervalSec?: number
   failThreshold?: number
@@ -596,6 +605,8 @@ export interface IfaceInfo {
   handshakeAgo: number
   probe?: ProbeConfig | null
   probeStatus?: string
+  probeV6?: ProbeConfig | null
+  probeV6Status?: string
   // итог пробы ПУЛА (managed-строки): те же данные, что в карточке пула
   probeOk?: boolean | null
   probeMs?: number

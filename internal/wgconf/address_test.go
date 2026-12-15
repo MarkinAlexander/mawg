@@ -133,6 +133,17 @@ func TestSetAddressWARP(t *testing.T) {
 	}
 }
 
+func TestSetAddressNormalizesDualStackSpacing(t *testing.T) {
+	conf := []byte("[Interface]\nAddress = 172.16.0.2/32,  2606:4700:1111::/128\n[Peer]\n")
+	raw, err := SetAddress(conf, "172.16.0.5")
+	if err != nil {
+		t.Fatalf("SetAddress: %v", err)
+	}
+	if !strings.Contains(string(raw), "Address = 172.16.0.5/32, 2606:4700:1111::/128\n") {
+		t.Fatalf("dual-stack address spacing was not normalized:\n%s", raw)
+	}
+}
+
 func TestSetAddressErrors(t *testing.T) {
 	if _, err := SetAddress([]byte(protonConf), "not-an-ip"); err == nil {
 		t.Fatal("не-IPv4 принят")

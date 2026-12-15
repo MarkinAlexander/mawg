@@ -17,6 +17,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/ifaces", s.getIfaces)
 	mux.HandleFunc("POST /api/v1/ifaces/{device}/mode", s.setIfaceMode)
 	mux.HandleFunc("PUT /api/v1/ifaces/{device}/probe", s.setIfaceProbe)
+	mux.HandleFunc("PUT /api/v1/ifaces/{device}/probe-v6", s.setIfaceProbeV6)
 	mux.HandleFunc("GET /api/v1/wanprobe", s.getWANProbe)
 	mux.HandleFunc("GET /api/v1/dns/probe", s.dnsProbe)
 	mux.HandleFunc("GET /api/v1/dns/probe/servers", s.dnsProbeServersGet)

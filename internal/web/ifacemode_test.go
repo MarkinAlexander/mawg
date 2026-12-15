@@ -81,3 +81,48 @@ func TestSetIfaceModeInvalidatesCache(t *testing.T) {
 		t.Fatalf("обратно hidden: %+v", m)
 	}
 }
+
+func TestIPv6IfaceProbeIsConfiguredSeparatelyFromIPv4(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceMode("nwg2", store.IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	v4 := &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "8.8.8.8"}
+	if err := st.SetIfaceProbe("nwg2", v4); err != nil {
+		t.Fatal(err)
+	}
+	e := rotator.New(st, fake.New(), magitrickle.New("http://127.0.0.1:1"))
+	srv := New(st, e, fake.New(), nil, "test", nil)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	put := func(body string) int {
+		t.Helper()
+		resp, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/ifaces/nwg2/probe-v6", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Header.Set("Content-Type", "application/json")
+		r, err := http.DefaultClient.Do(resp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		return r.StatusCode
+	}
+	if code := put(`{"type":"icmp","target":"2606:4700:4700::1111"}`); code != http.StatusOK {
+		t.Fatalf("set IPv6 probe status = %d", code)
+	}
+	if code := put(`{"type":"icmp","target":"8.8.8.8"}`); code != http.StatusBadRequest {
+		t.Fatalf("IPv4 target status = %d, want 400", code)
+	}
+	if got := st.IfaceProbe("nwg2"); got == nil || got.Target != v4.Target {
+		t.Fatalf("IPv4 probe changed: %+v", got)
+	}
+	if got := st.IfaceProbeV6("nwg2"); got == nil || got.Target != "2606:4700:4700::1111" {
+		t.Fatalf("IPv6 probe not stored: %+v", got)
+	}
+}

@@ -24,17 +24,18 @@ func validKey(byteVal byte) string {
 // fakeCF - сервер, притворяющийся Cloudflare-регистрацией: отвечает
 // top-level формой v0a2158. Считает запросы и записывает заголовки.
 type fakeCF struct {
-	srv    *httptest.Server
-	calls  int
-	lastUA string
-	lastCV string
-	fail   int  // сколько первых запросов отдать failCode
-	failCode int
+	srv       *httptest.Server
+	calls     int
+	lastUA    string
+	lastCV    string
+	addressV6 string
+	fail      int // сколько первых запросов отдать failCode
+	failCode  int
 }
 
 func newFakeCF(t *testing.T) *fakeCF {
 	t.Helper()
-	f := &fakeCF{}
+	f := &fakeCF{addressV6: "2606:4700:1111::/128"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /"+Version+"/reg", func(w http.ResponseWriter, r *http.Request) {
 		f.calls++
@@ -57,7 +58,7 @@ func newFakeCF(t *testing.T) *fakeCF {
 					"endpoint":   map[string]any{"host": DomainEndpoint + ":2408"},
 				}},
 				"interface": map[string]any{
-					"addresses": map[string]any{"v4": "172.16.0.2", "v6": "2606:4700:1111::/128"},
+					"addresses": map[string]any{"v4": "172.16.0.2", "v6": f.addressV6},
 				},
 			},
 		})
@@ -189,6 +190,16 @@ func TestGenerateOneRetry429(t *testing.T) {
 	}
 	if f.calls != 2 {
 		t.Errorf("ожидали 2 вызова (429 + ретрай), было %d", f.calls)
+	}
+}
+
+func TestGenerateOneRejectsRegistrationWithoutIPv6(t *testing.T) {
+	f := newFakeCF(t)
+	f.addressV6 = ""
+
+	_, _, err := GenerateOne(context.Background(), &Client{Hosts: []string{f.srv.URL}}, "162.159.192.1:2408", []string{"0.0.0.0/0"})
+	if err == nil || !strings.Contains(err.Error(), "IPv6") {
+		t.Fatalf("IPv4-only registration must not produce a WARP config: err=%v", err)
 	}
 }
 

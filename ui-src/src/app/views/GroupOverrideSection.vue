@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { api } from '../../api/client';
-import { UiButton, UiCheckbox, UiHelp, UiHint, UiInput, UiSwitch, UiTextarea } from '../../components/ui';
+import { UiBadge, UiButton, UiCheckbox, UiHelp, UiHint, UiInput, UiSwitch, UiTextarea } from '../../components/ui';
 import { useToast } from '../../stores/toast';
 import { useConfirm } from '../../stores/confirm';
 import { useGroups } from '../../stores/groups';
 import type { MtDraft, RelayStatusRes } from '../../api/types';
 import { splitIps } from './poolSettingsLogic';
 import { mergeTelegramRules, sameOverrideRules, telegramCoverageGaps, telegramOverrideConflicts, telegramTemplate } from './overrideLogic';
+import { ipv6BadgeOf } from './ifacesLogic';
 
 // Секция «IP Override» в настройках группы (перенос Native Relay в
 // MagiTrickle, ТЗ §15): правила подмены адреса назначения живут в модели
@@ -37,6 +38,37 @@ const relay = ref<RelayStatusRes | null>(null);
 // группа в списке правил найдена - правило реально исполняется MT
 const listenerUp = ref(false);
 const relayApplyError = ref('');
+const activeConnections = computed(() =>
+  relay.value?.groups?.find((g) => g.groupId === props.groupId)?.connections || [],
+);
+
+const groupInterface = computed(() => groupsState.groups.find((g) => g.id === props.groupId)?.interface || '');
+const ipv6Status = ref('unknown');
+const ipv6StatusTargets = ref('');
+function ipv6TargetsSignature(enabled: boolean, rules: { on?: boolean; target?: string }[]): string {
+  if (!enabled) return '';
+  return [...new Set(rules
+    .filter((r) => r.on !== false && r.target?.includes(':'))
+    .map((r) => r.target!.trim()))].sort().join('\n');
+}
+const draftIPv6Targets = computed(() => ipv6TargetsSignature(
+  enabled.value,
+  drafts.value.map((r) => ({ on: r.on, target: r.targetText })),
+));
+const displayedIPv6Status = computed(() => draftIPv6Targets.value === ipv6StatusTargets.value ? ipv6Status.value : 'unknown');
+const ipv6Badge = computed(() => ipv6BadgeOf(displayedIPv6Status.value));
+const hasIPv6Targets = computed(() => enabled.value && drafts.value.some((r) => r.on && r.targetText.includes(':')));
+const ipv6Warning = computed(() => {
+  if (!hasIPv6Targets.value) return '';
+  switch (displayedIPv6Status.value) {
+    case 'not_configured': return 'В таблице есть IPv6-цели, но на выбранном интерфейсе IPv6-маршруты не настроены.';
+    case 'probe_not_configured': return 'IPv6-маршруты есть, но IPv6-проба не настроена; задайте цель, чтобы проверять доступность.';
+    case 'no_route': return 'IPv6-цель или адрес IPv6-пробы не входит в маршруты выбранного интерфейса (AllowedIPs).';
+    case 'unreachable': return 'IPv6-проба настроена и маршрут найден, но цель не отвечает через выбранный интерфейс.';
+    case 'unknown': return 'IPv6-доступность выбранного интерфейса не удалось определить; причина не подтверждена.';
+    default: return '';
+  }
+});
 
 watch(
   () => props.open,
@@ -138,13 +170,16 @@ async function doImport(): Promise<void> {
 }
 async function reload(): Promise<void> {
   try {
-    const st = await api<{ enabled: boolean; rules?: { on?: boolean; sources?: string[]; target?: string }[] }>(
+    const st = await api<{ enabled: boolean; rules?: { on?: boolean; sources?: string[]; target?: string }[]; ipv6Status?: string }>(
       'GET',
       `/mt/groups/${encodeURIComponent(props.groupId)}/override`,
     );
     enabled.value = !!st.enabled;
+    ipv6Status.value = st.ipv6Status || 'unknown';
+    const rules = st.rules || [];
+    ipv6StatusTargets.value = ipv6TargetsSignature(!!st.enabled, rules);
     pendingCoverage.value = [];
-    drafts.value = (st.rules || []).map((r) => ({
+    drafts.value = rules.map((r) => ({
       on: r.on !== false,
       sourcesText: (r.sources || []).join(', '),
       targetText: r.target || '',
@@ -301,6 +336,19 @@ async function save(): Promise<void> {
     <UiHint
       text="Для пользовательской таблицы IP Override каждый исходный адрес также должен входить в обычные включённые правила этой группы; иначе override не сработает. Источники других групп и их приоритеты не изменяются."
     />
+    <div v-if="groupInterface" class="hrow">
+      <span>IPv6 интерфейса {{ groupInterface }}:</span>
+      <UiBadge :text="ipv6Badge.short" :variant="ipv6Badge.variant" />
+    </div>
+    <UiHint v-if="ipv6Warning" :text="ipv6Warning" />
+    <UiHint
+      v-else-if="hasIPv6Targets && displayedIPv6Status === 'not_checked'"
+      text="В таблице есть IPv6-цели, но IPv6-проба интерфейса ещё не проверена."
+    />
+    <UiHint
+      v-else-if="hasIPv6Targets && displayedIPv6Status === 'checking'"
+      text="В таблице есть IPv6-цели; IPv6-проба интерфейса выполняется."
+    />
   </template>
   <div class="hrow">
     <UiButton
@@ -314,7 +362,14 @@ async function save(): Promise<void> {
   <template v-if="relay">
     <div class="sect">
       Статус
-      <UiHelp text="Данные Native Relay MagiTrickle: listener группы, активные соединения, успехи/ошибки подмены." />
+      <UiHelp text="Данные Native Relay MagiTrickle: listener, счётчики и активные соединения. Для каждого соединения показаны исходная цель, адрес подмены, IPv4/IPv6 и интерфейс." />
+      <UiButton
+        variant="icon"
+        title="Обновить статус"
+        @click="reloadRelay"
+      >
+        ↻
+      </UiButton>
     </div>
     <div class="status">
       <template v-if="listenerUp">
@@ -327,6 +382,15 @@ async function save(): Promise<void> {
         <span v-if="relayApplyError">: {{ relayApplyError }}</span>
         <span v-else> (функция выключена или группа не применена)</span>
       </template>
+    </div>
+    <div
+      v-for="(conn, i) in activeConnections"
+      :key="`${conn.original}-${conn.target}-${i}`"
+      class="status"
+    >
+      <span>{{ conn.family === 'ipv6' ? 'IPv6' : 'IPv4' }}</span>
+      <span>{{ conn.original }} → {{ conn.target }}</span>
+      <span>через {{ conn.device }}</span>
     </div>
   </template>
 </template>

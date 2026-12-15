@@ -75,6 +75,18 @@ describe('ifaces store', () => {
     expect(JSON.parse(puts[1][1]!.body as string)).toEqual({ target: '' });
   });
 
+  it('setProbeV6: отдельный endpoint сохраняет и очищает только IPv6-пробу', async () => {
+    const f = apiStub({ '/ifaces': { interfaces: [] } });
+    vi.stubGlobal('fetch', f);
+    const { setProbeV6 } = useIfaces();
+    await setProbeV6('nwg7', { type: 'icmp', target: '2606:4700:4700::1111' });
+    await setProbeV6('nwg7', { target: '' });
+    const puts = f.mock.calls.filter((c) => (c[0] as string).endsWith('/ifaces/nwg7/probe-v6'));
+    expect(puts).toHaveLength(2);
+    expect(JSON.parse(puts[0][1]!.body as string)).toEqual({ type: 'icmp', target: '2606:4700:4700::1111' });
+    expect(JSON.parse(puts[1][1]!.body as string)).toEqual({ target: '' });
+  });
+
   it('refreshWan: включено/выключено, сетевой сбой молча держит прошлые', async () => {
     const { state, refreshWan } = useIfaces();
     vi.stubGlobal('fetch', apiStub({

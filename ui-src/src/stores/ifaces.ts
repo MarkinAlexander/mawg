@@ -63,6 +63,11 @@ export function useIfaces() {
     await refresh();
   }
 
+  async function setProbeV6(device: string, probe: ProbeBody): Promise<void> {
+    await api('PUT', `/ifaces/${encodeURIComponent(device)}/probe-v6`, probe);
+    await refresh();
+  }
+
   async function refreshWan(): Promise<void> {
     try {
       const r = await api<{ enabled: boolean; probe: ProbeConfig | null }>('GET', '/wanprobe');
@@ -80,5 +85,5 @@ export function useIfaces() {
     await refreshWan();
   }
 
-  return { state, refresh, start, stop, setMode, setProbe, refreshWan, saveWan };
+  return { state, refresh, start, stop, setMode, setProbe, setProbeV6, refreshWan, saveWan };
 }

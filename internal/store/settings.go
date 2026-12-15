@@ -516,6 +516,17 @@ func (s *Store) IfaceProbe(device string) *ProbeConfig {
 	return nil
 }
 
+func (s *Store) IfaceProbeV6(device string) *ProbeConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.root.Settings.Ifaces {
+		if e.Device == device {
+			return e.ProbeV6
+		}
+	}
+	return nil
+}
+
 // ProbedExternals - внешние интерфейсы с настроенной пробой: их статусы
 // движок держит в кэше для мгновенной отдачи в /ifaces.
 func (s *Store) ProbedExternals() []string {
@@ -523,7 +534,7 @@ func (s *Store) ProbedExternals() []string {
 	defer s.mu.Unlock()
 	var out []string
 	for _, e := range s.root.Settings.Ifaces {
-		if e.Device != "" && e.Mode == IfaceExternal && e.Probe != nil {
+		if e.Device != "" && e.Mode == IfaceExternal && (e.Probe != nil || e.ProbeV6 != nil) {
 			out = append(out, e.Device)
 		}
 	}
@@ -540,6 +551,26 @@ func (s *Store) SetIfaceProbe(device string, p *ProbeConfig) error {
 	for i := range s.root.Settings.Ifaces {
 		if s.root.Settings.Ifaces[i].Device == device {
 			s.root.Settings.Ifaces[i].Probe = p
+			return s.saveLocked(filepath.Join(s.base, "config.json"), s.root)
+		}
+	}
+	return fmt.Errorf("интерфейс %s не найден в реестре", device)
+}
+
+func (s *Store) SetIfaceProbeV6(device string, p *ProbeConfig) error {
+	if !ValidIPv6ProbeConfig(p) {
+		return fmt.Errorf("IPv6-проба должна использовать публичный IPv6-адрес и ICMP")
+	}
+	if p != nil {
+		norm := p.Normalized()
+		norm.Type = ProbeTypeICMP
+		p = &norm
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.root.Settings.Ifaces {
+		if s.root.Settings.Ifaces[i].Device == device {
+			s.root.Settings.Ifaces[i].ProbeV6 = p
 			return s.saveLocked(filepath.Join(s.base, "config.json"), s.root)
 		}
 	}

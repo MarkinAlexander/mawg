@@ -40,7 +40,7 @@ func TestParseSingboxRules(t *testing.T) {
 	bad := map[string]string{
 		"неподдерживаемый параметр": `[{"ip_cidr":["1.2.3.4/32"],"override_address":"::1","strategy":"round-robin"}]`,
 		"чужое действие":            `[{"ip_cidr":["1.2.3.4/32"],"action":"route","override_address":"::1"}]`,
-		"неверный тип действия":      `[{"ip_cidr":["1.2.3.4/32"],"action":123,"override_address":"::1"}]`,
+		"неверный тип действия":     `[{"ip_cidr":["1.2.3.4/32"],"action":123,"override_address":"::1"}]`,
 		"пустой ip_cidr":            `[{"ip_cidr":[],"override_address":"::1"}]`,
 		"нет цели":                  `[{"ip_cidr":["1.2.3.4/32"]}]`,
 	}
@@ -83,6 +83,7 @@ type fakeMTOverrideAPI struct {
 	groups   []magitrickle.Group
 	rev      string
 	putCalls int
+	relay    magitrickle.RelayStatusRes
 }
 
 func (f *fakeMTOverrideAPI) handler() http.Handler {
@@ -112,7 +113,7 @@ func (f *fakeMTOverrideAPI) handler() http.Handler {
 		}
 	})
 	mux.HandleFunc("/api/v1/relay/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, magitrickle.RelayStatusRes{Running: false})
+		writeJSON(w, http.StatusOK, f.relay)
 	})
 	return mux
 }
@@ -141,6 +142,39 @@ func newOverrideTestServer(t *testing.T, rev string) (*httptest.Server, *fakeMTO
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, mt
+}
+
+func TestRelayStatusProxyPreservesActiveIPv6Connection(t *testing.T) {
+	ts, mt := newOverrideTestServer(t, "0.8.2-rev27-mawg-dev")
+	mt.relay = magitrickle.RelayStatusRes{
+		Running: true,
+		Active:  1,
+		Groups: []magitrickle.RelayGroupStatus{{
+			GroupID: "g1",
+			Active:  1,
+			Connections: []magitrickle.RelayConnectionStatus{{
+				Original: "192.0.2.1:443",
+				Target:   "[2606:4700:4700::1111]:443",
+				Device:   "warpv6",
+				Family:   "ipv6",
+			}},
+		}},
+	}
+	code, body := httpDo(t, ts.URL, "GET", "/api/v1/relay/status", "")
+	if code != http.StatusOK {
+		t.Fatalf("relay status: %d %s", code, body)
+	}
+	var got magitrickle.RelayStatusRes
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("relay status JSON: %v", err)
+	}
+	if len(got.Groups) != 1 || len(got.Groups[0].Connections) != 1 {
+		t.Fatalf("connection details dropped by MAWG proxy: %+v", got)
+	}
+	conn := got.Groups[0].Connections[0]
+	if conn.Family != "ipv6" || conn.Device != "warpv6" || conn.Target != "[2606:4700:4700::1111]:443" {
+		t.Fatalf("wrong proxied connection: %+v", conn)
+	}
 }
 
 func TestOverridePutCombinesCoverageSubnetsInOneGroupWrite(t *testing.T) {
@@ -185,7 +219,7 @@ func TestOverrideImportPreviewDoesNotMutateGroup(t *testing.T) {
 		t.Fatalf("preview: %d %s", code, raw)
 	}
 	var got struct {
-		Imported int                         `json:"imported"`
+		Imported int                        `json:"imported"`
 		Rules    []magitrickle.OverrideRule `json:"rules"`
 	}
 	if err := json.Unmarshal([]byte(raw), &got); err != nil {
@@ -238,12 +272,13 @@ func TestGroupOverrideEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got struct {
-		Enabled bool                       `json:"enabled"`
-		Rules   []magitrickle.OverrideRule `json:"rules"`
+		Enabled    bool                       `json:"enabled"`
+		Rules      []magitrickle.OverrideRule `json:"rules"`
+		IPv6Status string                     `json:"ipv6Status"`
 	}
 	json.NewDecoder(gresp.Body).Decode(&got)
 	gresp.Body.Close()
-	if !got.Enabled || len(got.Rules) != 1 || got.Rules[0].Target != "2001:67c:4e8:f002::b" {
+	if !got.Enabled || len(got.Rules) != 1 || got.Rules[0].Target != "2001:67c:4e8:f002::b" || got.IPv6Status != "not_configured" {
 		t.Fatalf("GET override: %+v", got)
 	}
 	mt.mu.Lock()

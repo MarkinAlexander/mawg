@@ -2,6 +2,8 @@ package platform
 
 import (
 	"net"
+	"net/netip"
+	"strings"
 	"time"
 
 	"mawg/internal/store"
@@ -15,6 +17,57 @@ func PingArgs(device, target string) []string {
 		args = append([]string{"-6"}, args...)
 	}
 	return args
+}
+
+func ParseIPv6Routes(output string) map[string][]netip.Prefix {
+	routes := map[string][]netip.Prefix{}
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "unreachable", "prohibit", "blackhole", "throw", "local", "broadcast", "multicast":
+			continue
+		}
+		raw := fields[0]
+		if raw == "default" {
+			raw = "::/0"
+		}
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil || !prefix.Addr().Is6() {
+			continue
+		}
+		for i := 1; i+1 < len(fields); i++ {
+			if fields[i] == "dev" {
+				routes[fields[i+1]] = append(routes[fields[i+1]], prefix.Masked())
+				break
+			}
+		}
+	}
+	return routes
+}
+
+func HasIPv6Route(routes map[string][]netip.Prefix, device string) bool {
+	for _, prefix := range routes[device] {
+		if prefix.Bits() == 0 || prefix.Addr().IsGlobalUnicast() {
+			return true
+		}
+	}
+	return false
+}
+
+func HasIPv6RouteTo(routes map[string][]netip.Prefix, device, target string) bool {
+	addr, err := netip.ParseAddr(target)
+	if err != nil || !addr.Is6() {
+		return false
+	}
+	for _, prefix := range routes[device] {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 type TunnelStatus struct {
@@ -62,6 +115,10 @@ type Backend interface {
 // хотя Кинетик отдаёт их в RCI/ndmc).
 type Endpointer interface {
 	IfaceEndpoints(device string) ([]string, error)
+}
+
+type IPv6RouteReader interface {
+	IPv6Routes() (map[string][]netip.Prefix, error)
 }
 
 // LocalSubnet - IPv4-подсеть интерфейса самого роутера: домашняя LAN,
