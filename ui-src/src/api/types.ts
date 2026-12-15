@@ -43,6 +43,51 @@ export interface Group {
   enable: boolean
   sources?: string[]
   rules?: Rule[]
+  // IP Override группы (форк rev27+): Native Relay исполняется MagiTrickle,
+  // панель только управляет. отсутствие = функция не настроена.
+  ipOverride?: GroupOverride
+}
+
+// Одно правило подмены: исходные IPv4/IPv4-CIDR → цель IPv4 или IPv6
+// (порт оригинального соединения сохраняется MagiTrickle). on=false -
+// правило выключено; порядок правил значим (первое совпадение побеждает).
+export interface OverrideRule {
+  on?: boolean
+  sources: string[]
+  target: string
+}
+
+export interface GroupOverride {
+  enabled: boolean
+  rules?: OverrideRule[]
+}
+
+// Состояние Native Relay MagiTrickle (GET /api/v1/relay/status, прокси
+// панели): формат relay.ServerStatus MT - listener'ы по группам с
+// включённым IP Override плюс суммарные счётчики.
+export interface RelayGroupStatus {
+  groupId: string
+  port: number
+  active: number
+  ok: number
+  failed: number
+  applyError?: string
+  connections?: RelayConnectionStatus[]
+}
+
+export interface RelayConnectionStatus {
+  original: string
+  target: string
+  device: string
+  family: 'ipv4' | 'ipv6'
+}
+
+export interface RelayStatusRes {
+  running: boolean
+  active: number
+  ok: number
+  failed: number
+  groups?: RelayGroupStatus[]
 }
 
 // служебная группа-каскад (store.CascadeEntry); приходит внутри GroupView
@@ -103,6 +148,7 @@ export interface MtGroupsRes {
   backendFlavor?: string // семейство бэкенда MT: mawg-c | mawg-dev | upstream
   localOnlyCapable?: boolean // MT понимает localOnly (форк rev23+): «вся локалка» не захватывает роутера
   orderPriority?: boolean // порядок групп = приоритет (форк rev25+): верхняя выигрывает пересечения адресов
+  overrideCapable?: boolean // MT исполняет IP Override группы (форк rev27+): Native Relay, поле ipOverride
   // черновик записей (114-док): включён - каждое действие сразу пишется в MT
   autoSave?: boolean
   draft?: MtDraft // состояние черновика записей; бэкенд шлёт всегда объектом
@@ -225,6 +271,7 @@ export interface PoolSettings {
   tunName?: string
   source?: string
   probeHost?: string
+  probeV6?: ProbeConfig | null
   probeType?: string
   checkIntervalSec?: number
   failThreshold?: number
@@ -558,6 +605,8 @@ export interface IfaceInfo {
   handshakeAgo: number
   probe?: ProbeConfig | null
   probeStatus?: string
+  probeV6?: ProbeConfig | null
+  probeV6Status?: string
   // итог пробы ПУЛА (managed-строки): те же данные, что в карточке пула
   probeOk?: boolean | null
   probeMs?: number

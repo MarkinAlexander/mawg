@@ -155,12 +155,30 @@ describe('PoolSettingsDialog', () => {
       const put = f.mock.calls.find((c) => (c[0] as string).endsWith('/pools/proton') && c[1]?.method === 'PUT');
       expect(JSON.parse(put![1]!.body as string)).toEqual({
         probeHost: 'http://www.gstatic.com/generate_204',
+        probeV6: null,
         checkIntervalSec: 50, failThreshold: 4, cooldownMin: 7, keepalive: 21,
         fallback: 'hold', maxRttMs: 350, updateIntervalH: 12,
         // умный каскад не настроен -> честное «выключено» (86-док)
         smartCascade: { via: [] },
         // исключения не трогали - поля в payload НЕТ (иначе любое
         // сохранение стирало бы список при несросшемся предзаполнении)
+      });
+    });
+    dlg.unmount();
+  });
+
+  it('сохраняет отдельную IPv6-пробу пула', async () => {
+    const { dlg, f } = await makeDialog({ '/members': { members: [] } }, [pool]);
+    const input = dlg.findAll('input').find((i) =>
+      (i.element as HTMLInputElement).placeholder === '2606:4700:4700::1111',
+    );
+    expect(input).toBeDefined();
+    await input!.setValue('2606:4700:4700::1111');
+    await btn(dlg, 'Сохранить')[0].trigger('click');
+    await vi.waitFor(() => {
+      const put = f.mock.calls.find((c) => (c[0] as string).endsWith('/pools/proton') && c[1]?.method === 'PUT');
+      expect(JSON.parse(put![1]!.body as string).probeV6).toEqual({
+        type: 'icmp', target: '2606:4700:4700::1111',
       });
     });
     dlg.unmount();

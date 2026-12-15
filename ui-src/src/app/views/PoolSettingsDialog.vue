@@ -42,6 +42,7 @@ const source = ref('');
 const newName = ref('');
 const probeType = ref('http');
 const probeHost = ref('');
+const probeV6Target = ref('');
 const rttOn = ref(false);
 const rtt = ref('300');
 const interval = ref('30');
@@ -208,6 +209,7 @@ watch(open, (v) => {
   newName.value = p.name;
   probeType.value = probeTypeFor(p.settings, isEng.value);
   probeHost.value = probeHostFor(p.settings, isFree.value);
+  probeV6Target.value = p.settings.probeV6?.target || '';
   rttOn.value = (p.settings.maxRttMs || 0) > 0;
   rtt.value = String((p.settings.maxRttMs || 0) > 0 ? p.settings.maxRttMs : 300);
   interval.value = String(p.settings.checkIntervalSec ?? 30);
@@ -357,7 +359,7 @@ function formVals(): unknown[] {
     // черновик привязки тоже делает «Сохранить» активной: вписанный IP
     // применяется этим «Сохранить» (молча терять его нельзя)
     devNew.value.trim(),
-    newName.value.trim(), probeHost.value.trim(), rttOn.value, rtt.value,
+    newName.value.trim(), probeHost.value.trim(), probeV6Target.value.trim(), rttOn.value, rtt.value,
     interval.value, threshold.value, cooldown.value, keepalive.value,
     updateInt.value, fallback.value,
     excludesDisabled.value ? null : exclList.value,
@@ -393,6 +395,9 @@ async function save(): Promise<void> {
       );
       await a.update(p.name, {
         probeHost: probeHost.value.trim(),
+        probeV6: probeV6Target.value.trim()
+          ? { type: 'icmp', target: probeV6Target.value.trim() }
+          : null,
         checkIntervalSec: +interval.value,
         failThreshold: +threshold.value,
         cooldownMin: +cooldown.value,
@@ -540,6 +545,13 @@ async function save(): Promise<void> {
         placeholder="http://www.gstatic.com/generate_204"
         :disabled="isFree"
       />
+      <UiInput
+        v-model="probeV6Target"
+        label="Цель отдельной IPv6-пробы"
+        placeholder="2606:4700:4700::1111"
+        :disabled="isFree"
+      />
+      <UiHint text="IPv6-проба независима от IPv4: её ошибка не меняет здоровье и ротацию пула. Она нужна для диагностики и для групп IP Override с IPv6-целями." />
       <UiHint
         v-if="isEng"
         text="Проверка автоматическая: mawg получает целевую страницу через узел (строгий HTTP-тест, ping не используется). После порога отказов узел подписки переключается на следующий, неудачный уходит в cooldown."

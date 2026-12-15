@@ -1,12 +1,13 @@
 package keenetic
 
 import (
-	"errors"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"regexp"
@@ -31,7 +32,8 @@ var (
 )
 
 type Backend struct {
-	token func() string
+	token  func() string
+	ndmcFn func(string) (string, error)
 	// dumpMu/dump/dumpAt - общий дамп /rci/show/interface с TTL 5с: ротатор,
 	// Slots и ручные статусы дергают его пачками в один цикл - один HTTP к
 	// ndm вместо пяти; парс один на дамп.
@@ -203,6 +205,9 @@ func cleanNdmcError(command string, err error, text string) error {
 }
 
 func (b *Backend) ndmc(command string) (string, error) {
+	if b.ndmcFn != nil {
+		return b.ndmcFn(command)
+	}
 	cmd := exec.Command("/bin/ndmc", "-c", command)
 	out, err := platform.RunBoundedCombined(cmd, 30*time.Second)
 	text := ndmcJunkRe.ReplaceAllString(out, "")
@@ -560,14 +565,15 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 		return err
 	}
 	current, err := b.rciGet("/rci/show/interface/" + slot)
-	if err == nil {
-		for _, p := range current.Wireguard.Peers {
-			if p.PublicKey == "" || p.PublicKey == cfg.Peer.PublicKey {
-				continue
-			}
-			if _, err := b.ndmc("interface " + slot + " no wireguard peer " + p.PublicKey); err != nil {
-				return err
-			}
+	if err != nil {
+		return fmt.Errorf("failed to read current WireGuard peers for %s: %w", slot, err)
+	}
+	for _, p := range current.Wireguard.Peers {
+		if p.PublicKey == "" {
+			continue
+		}
+		if _, err := b.ndmc("interface " + slot + " no wireguard peer " + p.PublicKey); err != nil {
+			return err
 		}
 	}
 	steps := []string{
@@ -592,15 +598,7 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 			"interface "+slot+" ip tcp adjust-mss pmtu",
 		)
 	}
-	if v4 := cfg.FirstIPv4(); v4 != "" {
-		if !strings.Contains(v4, "/") {
-			v4 += "/32"
-		}
-		steps = append(steps,
-			"interface "+slot+" no ip address",
-			"interface "+slot+" ip address "+v4,
-		)
-	}
+	steps = append(steps, addressSteps(slot, cfg)...)
 	keepalive := pool.Settings.Keepalive
 	if cfg.Peer.PersistentKeepalive > 0 {
 		keepalive = cfg.Peer.PersistentKeepalive
@@ -618,12 +616,7 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 		peer+" allow-ips 0.0.0.0/0",
 		peer+" endpoint "+cfg.Endpoint(),
 	)
-	for _, ip := range cfg.Peer.AllowedIPs {
-		if strings.HasPrefix(ip, "::") {
-			steps = append(steps, peer+" allow-ips "+ip)
-			break
-		}
-	}
+	steps = append(steps, allowedIPSteps(peer, cfg.Peer.AllowedIPs)...)
 	if cfg.Peer.PresharedKey != "" {
 		steps = append(steps, peer+" preshared-key "+cfg.Peer.PresharedKey)
 	}
@@ -641,6 +634,51 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 		}
 	}
 	return nil
+}
+
+func allowedIPSteps(peer string, allowed []string) []string {
+	steps := []string{peer + " no allow-ips ::/0"}
+	for _, raw := range allowed {
+		raw = strings.TrimSpace(raw)
+		ip, _, err := net.ParseCIDR(raw)
+		if err == nil && ip.To4() == nil {
+			steps = append(steps, peer+" allow-ips "+raw)
+		}
+	}
+	return steps
+}
+
+// addressSteps - NDM-команды назначения адресов слота. Dual-stack:
+// IPv6-адрес из конфига уходит на слот так же, как v4 (команды проверены
+// live на 5.2 Beta 1: «ipv6 address <addr>/128», «no ipv6 address» -
+// обе идемпотентны, «no ipv6 address» на интерфейсе без адреса NDM
+// принимает без ошибки). IPv4-only конфиги не трогаем - обратная
+// совместимость. Глобальный маршрут по умолчанию НЕ меняем: IPv6 внутри
+// туннеля идёт по маршрутам из allow-ips пира.
+func addressSteps(slot string, cfg wgconf.Config) []string {
+	var steps []string
+	if v4 := cfg.FirstIPv4(); v4 != "" {
+		if !strings.Contains(v4, "/") {
+			v4 += "/32"
+		}
+		steps = append(steps,
+			"interface "+slot+" no ip address",
+			"interface "+slot+" ip address "+v4,
+			"interface "+slot+" no ipv6 address",
+		)
+	}
+	if v6 := cfg.FirstIPv6(); v6 != "" {
+		if !strings.Contains(v6, "/") {
+			v6 += "/128"
+		}
+		if cfg.FirstIPv4() == "" {
+			steps = append(steps, "interface "+slot+" no ipv6 address")
+		}
+		steps = append(steps,
+			"interface "+slot+" ipv6 address "+v6,
+		)
+	}
+	return steps
 }
 
 // applyAsc - asc-параметры слота. I-поля с <r>/<rc>/<rd>-токенами идут
@@ -704,6 +742,12 @@ func (b *Backend) Down(pool store.Pool) error {
 	// считаться занятым - другой пул с тем же адресом (клон warp-конфига)
 	// тогда не включить. Снимаем и адрес (идемпотентно, проверено live).
 	if _, err := b.ndmc("interface " + slot + " no ip address"); err != nil {
+		return err
+	}
+	// IPv6-адрес снимаем тоже: он остаётся «занятым» в конфиге роутера
+	// (то же поведение, что у v4). Команда идемпотентна - на интерфейсе
+	// без IPv6-адреса NDM её принимает без ошибки.
+	if _, err := b.ndmc("interface " + slot + " no ipv6 address"); err != nil {
 		return err
 	}
 	_, err = b.ndmc("interface " + slot + " down")
@@ -781,7 +825,7 @@ func (b *Backend) Probe(pool store.Pool, host string) (bool, int, error) {
 }
 
 func (b *Backend) ProbeDevice(device, target string) (bool, int) {
-	cmd := exec.Command("ping", "-I", device, "-c", "1", "-W", "2", target)
+	cmd := exec.Command("ping", platform.PingArgs(device, target)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return false, 0
@@ -803,6 +847,14 @@ var sysTunnelRe = regexp.MustCompile(`^(tun|tap|wg|awg|nwg)[0-9]+$`)
 
 func (b *Backend) SysTunnels() ([]platform.SlotInfo, error) {
 	return sysTunnelsImpl()
+}
+
+func (b *Backend) IPv6Routes() (map[string][]netip.Prefix, error) {
+	out, err := platform.RunBoundedOutput(exec.Command("ip", "-6", "route", "show", "table", "all"), 15*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return platform.ParseIPv6Routes(out), nil
 }
 
 func sysTunnelsImpl() ([]platform.SlotInfo, error) {

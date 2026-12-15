@@ -2,12 +2,16 @@ package rotator
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
 	"time"
 
+	"mawg/internal/platform"
 	"mawg/internal/store"
 )
 
@@ -28,6 +32,25 @@ type probeCacheEntry struct {
 	rtt  int
 	err  error
 	at   time.Time
+}
+
+type probeCacheKey struct {
+	device string
+	ipv6   bool
+}
+
+func probeKey(device string, cfg store.ProbeConfig) probeCacheKey {
+	if ip := net.ParseIP(cfg.Target); ip != nil {
+		return probeCacheKey{device: device, ipv6: ip.To4() == nil}
+	}
+	if store.IsHTTPProbe(cfg.Target) {
+		if u, err := url.Parse(cfg.Target); err == nil {
+			if ip := net.ParseIP(u.Hostname()); ip != nil {
+				return probeCacheKey{device: device, ipv6: ip.To4() == nil}
+			}
+		}
+	}
+	return probeCacheKey{device: device}
 }
 
 // tickProbes - один секундный тик полосы проб: стартуем максимум одну
@@ -293,6 +316,7 @@ func (e *Engine) probe(p store.Pool) probeResult {
 	if !status.LinkUp {
 		return probeResult{verdict: probeFail, detail: "link down"}
 	}
+	e.refreshPoolProbeV6(p)
 	target := p.Settings.ProbeHost
 	var gotReply bool
 	var rtt int
@@ -385,7 +409,8 @@ func (e *Engine) deviceProbe(device string, cfg store.ProbeConfig) *probeCacheEn
 }
 
 func (e *Engine) startDeviceProbe(device string, cfg store.ProbeConfig) *probeCacheEntry {
-	if c := e.probeCache[device]; c != nil && c.cfg == cfg {
+	key := probeKey(device, cfg)
+	if c := e.probeCache[key]; c != nil && c.cfg == cfg {
 		select {
 		case <-c.done:
 			if e.now().Sub(c.at) < probeStatusTTL {
@@ -396,7 +421,7 @@ func (e *Engine) startDeviceProbe(device string, cfg store.ProbeConfig) *probeCa
 		}
 	}
 	c := &probeCacheEntry{cfg: cfg, done: make(chan struct{}), at: e.now()}
-	e.probeCache[device] = c
+	e.probeCache[key] = c
 	go func() {
 		if store.IsHTTPProbe(cfg.Target) {
 			c.ok, c.rtt, c.err = httpProbe(device, cfg.Target, 6*time.Second)
@@ -414,7 +439,7 @@ func (e *Engine) startDeviceProbe(device string, cfg store.ProbeConfig) *probeCa
 func (e *Engine) cachedProbe(device string, cfg store.ProbeConfig) *probeCacheEntry {
 	e.probeMu.Lock()
 	defer e.probeMu.Unlock()
-	c := e.probeCache[device]
+	c := e.probeCache[probeKey(device, cfg)]
 	if c == nil || c.cfg != cfg {
 		return nil
 	}
@@ -439,9 +464,106 @@ func (e *Engine) DeviceProbeStatus(device string) string {
 	return ""
 }
 
-func (e *Engine) InvalidateProbeStatus(device string) {
+const (
+	IPv6StatusNotConfigured      = "not_configured"
+	IPv6StatusProbeNotConfigured = "probe_not_configured"
+	IPv6StatusNotChecked         = "not_checked"
+	IPv6StatusNoRoute            = "no_route"
+	IPv6StatusUnreachable        = "unreachable"
+	IPv6StatusOK                 = "ok"
+	IPv6StatusUnknown            = "unknown"
+	IPv6StatusChecking           = "checking"
+)
+
+const ipv6RouteCacheTTL = 10 * time.Second
+
+func (e *Engine) ipv6RouteSnapshot() (map[string][]netip.Prefix, bool) {
+	e.ipv6Mu.Lock()
+	if !e.ipv6RoutesAt.IsZero() && e.now().Sub(e.ipv6RoutesAt) < ipv6RouteCacheTTL {
+		routes, ok := e.ipv6Routes, e.ipv6RoutesOK
+		e.ipv6Mu.Unlock()
+		return routes, ok
+	}
+	e.ipv6Mu.Unlock()
+
+	reader, ok := e.backend.(platform.IPv6RouteReader)
+	if !ok {
+		return nil, false
+	}
+	routes, err := reader.IPv6Routes()
+	e.ipv6Mu.Lock()
+	e.ipv6Routes, e.ipv6RoutesOK, e.ipv6RoutesAt = routes, err == nil, e.now()
+	e.ipv6Mu.Unlock()
+	return routes, err == nil
+}
+
+func (e *Engine) invalidateIPv6Routes() {
+	e.ipv6Mu.Lock()
+	e.ipv6RoutesAt = time.Time{}
+	e.ipv6Mu.Unlock()
+}
+
+func (e *Engine) DeviceProbeV6Status(device string) string {
+	return e.ipv6ProbeStatus(device, e.store.IfaceProbeV6(device))
+}
+
+func (e *Engine) DeviceIPv6Status(device string) string {
+	return e.DeviceProbeV6Status(device)
+}
+
+func (e *Engine) PoolIPv6Status(pool store.Pool) string {
+	return e.ipv6ProbeStatus(pool.DeviceName(), pool.Settings.ProbeV6)
+}
+
+func (e *Engine) ipv6ProbeStatus(device string, probe *store.ProbeConfig) string {
+	routes, ok := e.ipv6RouteSnapshot()
+	if !ok {
+		return IPv6StatusUnknown
+	}
+	if !platform.HasIPv6Route(routes, device) {
+		return IPv6StatusNotConfigured
+	}
+	if probe == nil {
+		return IPv6StatusProbeNotConfigured
+	}
+	if !platform.HasIPv6RouteTo(routes, device, probe.Target) {
+		return IPv6StatusNoRoute
+	}
+	c := e.cachedProbe(device, probe.Normalized())
+	if c == nil {
+		return IPv6StatusNotChecked
+	}
+	select {
+	case <-c.done:
+		if c.healthy() {
+			return IPv6StatusOK
+		}
+		return IPv6StatusUnreachable
+	default:
+		return IPv6StatusChecking
+	}
+}
+
+func (e *Engine) refreshPoolProbeV6(pool store.Pool) {
+	probe := pool.Settings.ProbeV6
+	if probe == nil {
+		return
+	}
+	device := pool.DeviceName()
+	routes, ok := e.ipv6RouteSnapshot()
+	if !ok || !platform.HasIPv6RouteTo(routes, device, probe.Target) {
+		return
+	}
 	e.probeMu.Lock()
-	delete(e.probeCache, device)
+	e.startDeviceProbe(device, probe.Normalized())
+	e.probeMu.Unlock()
+}
+
+func (e *Engine) InvalidateProbeStatus(device string) {
+	e.invalidateIPv6Routes()
+	e.probeMu.Lock()
+	delete(e.probeCache, probeCacheKey{device: device})
+	delete(e.probeCache, probeCacheKey{device: device, ipv6: true})
 	e.probeMu.Unlock()
 	e.refreshProbeStatus(device)
 }
@@ -486,12 +608,19 @@ func (e *Engine) refreshProbedExternals() {
 }
 
 func (e *Engine) refreshProbeStatus(device string) {
-	probe := e.store.IfaceProbe(device)
-	if probe == nil {
-		return
+	probeV6 := e.store.IfaceProbeV6(device)
+	var routes map[string][]netip.Prefix
+	routesOK := false
+	if probeV6 != nil {
+		routes, routesOK = e.ipv6RouteSnapshot()
 	}
 	e.probeMu.Lock()
-	e.startDeviceProbe(device, probe.Normalized())
+	if probe := e.store.IfaceProbe(device); probe != nil {
+		e.startDeviceProbe(device, probe.Normalized())
+	}
+	if probeV6 != nil && routesOK && platform.HasIPv6RouteTo(routes, device, probeV6.Target) {
+		e.startDeviceProbe(device, probeV6.Normalized())
+	}
 	e.probeMu.Unlock()
 }
 

@@ -200,3 +200,19 @@ func OrderPrioritySupported(version string) bool {
 	n, err := strconv.Atoi(m[1])
 	return err == nil && n >= orderPriorityRevMin
 }
+
+const ipOverrideRevMin = 27 // rev27: IP Override группы - Native Relay в MagiTrickle
+
+// IpOverrideSupported: rev27+ исполняют IP Override группы (модель
+// Group.IpOverride, перехват REDIRECT в цепочках групп, listener'ы Native
+// Relay, GET /api/v1/relay/status). Старые ревизии поле ipOverride молча
+// проигнорируют (json-анмаршаллинг), поэтому гейт обязателен: до rev27
+// панель не показывает функцию и не отправляет поле в PUT группы.
+func IpOverrideSupported(version string) bool {
+	m := revRe.FindStringSubmatch(version)
+	if m == nil {
+		return false
+	}
+	n, err := strconv.Atoi(m[1])
+	return err == nil && n >= ipOverrideRevMin
+}

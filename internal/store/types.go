@@ -82,13 +82,14 @@ func (p *ProbeConfig) Empty() bool {
 }
 
 type PoolSettings struct {
-	ProbeHost        string `json:"probeHost"`
-	CheckIntervalSec int    `json:"checkIntervalSec"`
-	FailThreshold    int    `json:"failThreshold"`
-	CooldownMin      int    `json:"cooldownMin"`
-	Fallback         string `json:"fallback"`
-	Keepalive        int    `json:"keepalive"`
-	MaxRTTms         int    `json:"maxRttMs,omitempty"`
+	ProbeHost        string       `json:"probeHost"`
+	ProbeV6          *ProbeConfig `json:"probeV6,omitempty"`
+	CheckIntervalSec int          `json:"checkIntervalSec"`
+	FailThreshold    int          `json:"failThreshold"`
+	CooldownMin      int          `json:"cooldownMin"`
+	Fallback         string       `json:"fallback"`
+	Keepalive        int          `json:"keepalive"`
+	MaxRTTms         int          `json:"maxRttMs,omitempty"`
 
 	Platform           string `json:"platform"`
 	KeeneticSlot       string `json:"keeneticSlot,omitempty"`
@@ -221,6 +222,11 @@ type GatewayCountry struct {
 
 func (s PoolSettings) WithDefaults() PoolSettings {
 	out := s
+	if out.ProbeV6 != nil {
+		norm := *out.ProbeV6
+		norm.Type = ProbeTypeICMP
+		out.ProbeV6 = &norm
+	}
 	if out.ProbeHost == "" {
 		out.ProbeHost = "1.1.1.1"
 	}
@@ -430,9 +436,10 @@ const (
 )
 
 type IfaceEntry struct {
-	Device string       `json:"device"`
-	Mode   string       `json:"mode"`
-	Probe  *ProbeConfig `json:"probe,omitempty"`
+	Device  string       `json:"device"`
+	Mode    string       `json:"mode"`
+	Probe   *ProbeConfig `json:"probe,omitempty"`
+	ProbeV6 *ProbeConfig `json:"probeV6,omitempty"`
 }
 
 // IPAllow - запись allowlist панели с тумблером: выключенная запись

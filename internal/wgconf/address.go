@@ -137,6 +137,7 @@ func SetAddress(raw []byte, newAddr string) ([]byte, error) {
 		parts := strings.Split(trim[eq+1:], ",")
 		for i, part := range parts {
 			part = strings.TrimSpace(part)
+			parts[i] = part
 			if part == "" {
 				continue
 			}

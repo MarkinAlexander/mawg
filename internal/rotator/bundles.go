@@ -259,7 +259,14 @@ func (e *Engine) switchBundle(b store.Bundle, device string) {
 			inBundle[id] = true
 		}
 		var moved []string
+		blocked := false
 		err := e.applyGroupChanges("bundle:"+b.Name, func(groups []magitrickle.Group) bool {
+			for i := range groups {
+				if inBundle[groups[i].ID] && !e.groupIPv6CandidateReady(device, groups[i]) {
+					blocked = true
+					return false
+				}
+			}
 			changed := false
 			for i := range groups {
 				if inBundle[groups[i].ID] && groups[i].Interface != device {
@@ -270,7 +277,10 @@ func (e *Engine) switchBundle(b store.Bundle, device string) {
 			}
 			return changed
 		})
-		if err == nil && len(moved) > 0 {
+		if err != nil || blocked {
+			return
+		}
+		if len(moved) > 0 {
 			e.store.LogEvent("bundle:"+b.Name, "switch", "member -> "+device+", groups: "+fmt.Sprint(moved))
 		}
 	}

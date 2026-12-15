@@ -11,7 +11,7 @@ import { useIfaces } from '../../stores/ifaces'
 import { usePools } from '../../stores/status'
 import { useToast } from '../../stores/toast'
 import type { BundleView, IfaceInfo, ProbeConfig } from '../../api/types'
-import { PROBE_DEFAULTS, probeBadgeOf, probeTypeOf, targetOnTypeChange } from './ifacesLogic'
+import { PROBE_DEFAULTS, ipv6BadgeOf, probeBadgeOf, probeTypeOf, targetOnTypeChange } from './ifacesLogic'
 import { poolProbeBadge } from './ifacesLogic'
 import { agoText } from './poolsLogic'
 import { HEALTH_SOURCE_OPTIONS, memberBadge, useBundleRulesForm } from './bundlesLogic'
@@ -119,6 +119,7 @@ const rows = computed(() =>
       pb: it.mode === 'managed'
         ? poolProbeBadge(it)
         : it.probeStatus ? probeBadgeOf(it.probeStatus) : null,
+      pb6: it.probeV6Status ? ipv6BadgeOf(it.probeV6Status) : null,
       pwhen: it.mode === 'managed' ? agoText(it.probeAt) : '',
     })));
 
@@ -155,6 +156,7 @@ const dlg = ref<{
   device: string
   type: string
   target: string
+  probeV6Target: string
   rttOn: boolean
   rtt: string
   saving: boolean
@@ -177,6 +179,7 @@ function openProbeDlg(it: IfaceInfo): void {
     device: it.device,
     type: ptype,
     target: p.target || PROBE_DEFAULTS[ptype] || '',
+    probeV6Target: it.probeV6?.target || '',
     rttOn: (p.maxRttMs || 0) > 0,
     rtt: String((p.maxRttMs || 0) > 0 ? p.maxRttMs : 300),
     saving: false,
@@ -226,6 +229,38 @@ async function removeProbe(): Promise<void> {
     dlg.value = null;
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
+    d.saving = false;
+  }
+}
+
+async function saveProbeV6(): Promise<void> {
+  const d = dlg.value;
+  if (!d) return;
+  const target = d.probeV6Target.trim();
+  if (!target) {
+    push('Укажите цель IPv6-пробы', true);
+    return;
+  }
+  d.saving = true;
+  try {
+    await ifaces.setProbeV6(d.device, { type: 'icmp', target });
+  } catch (e) {
+    push(e instanceof Error ? e.message : String(e), true);
+  } finally {
+    d.saving = false;
+  }
+}
+
+async function removeProbeV6(): Promise<void> {
+  const d = dlg.value;
+  if (!d) return;
+  d.saving = true;
+  try {
+    await ifaces.setProbeV6(d.device, { target: '' });
+    d.probeV6Target = '';
+  } catch (e) {
+    push(e instanceof Error ? e.message : String(e), true);
+  } finally {
     d.saving = false;
   }
 }
@@ -396,6 +431,12 @@ async function saveWan(): Promise<void> {
             : r.it.probeStatus"
           @click="showProbeDetail(r.it)"
         />
+        <UiBadge
+          v-if="r.pb6"
+          :text="r.pb6.short"
+          :variant="r.pb6.variant"
+          :tooltip="r.it.probeV6?.target || r.it.probeV6Status || ''"
+        />
         <span class="sp" />
         <span class="right">
           <template v-if="r.it.mode === 'managed'">
@@ -410,11 +451,11 @@ async function saveWan(): Promise<void> {
             <UiButton
               v-if="r.it.mode === 'external'"
               variant="icon"
-              :tooltip="r.it.probe ? 'проверка настроена' : 'настроить проверку'"
+              :tooltip="r.it.probe || r.it.probeV6 ? 'проверка настроена' : 'настроить проверку'"
               @click="openProbeDlg(r.it)"
             >
               <UiIcon name="gear" /><span
-                v-if="r.it.probe"
+                v-if="r.it.probe || r.it.probeV6"
                 class="star"
               >*</span>
             </UiButton>
@@ -636,6 +677,29 @@ async function saveWan(): Promise<void> {
         label="RTT, мс"
         :disabled="!dlg.rttOn"
       />
+      <div class="sect">Отдельная IPv6-проба</div>
+      <UiInput
+        v-model="dlg.probeV6Target"
+        label="IPv6-цель (ICMP)"
+        placeholder="2606:4700:4700::1111"
+      />
+      <UiHint text="IPv6 проверяется отдельно и не заменяет IPv4-пробу. Недоступность IPv6 не меняет общую оценку пула и не запускает его ротацию." />
+      <div class="hrow">
+        <UiButton
+          :disabled="dlg?.saving"
+          :busy="dlg?.saving"
+          @click="saveProbeV6"
+        >
+          Сохранить IPv6-пробу
+        </UiButton>
+        <UiButton
+          variant="danger"
+          :disabled="dlg?.saving"
+          @click="removeProbeV6"
+        >
+          Убрать IPv6-пробу
+        </UiButton>
+      </div>
     </template>
     <template #footer>
       <UiButton

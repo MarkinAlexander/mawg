@@ -50,3 +50,16 @@ export function poolProbeBadge(
   const ms = it.probeMs || 0;
   return { short: ms > 0 ? `проба: ок ${ms}мс` : 'проба: ок', detail, ok: true };
 }
+
+export function ipv6BadgeOf(status: string): { short: string; variant: 'ok' | 'err' | 'muted' } {
+  switch (status) {
+    case 'not_configured': return { short: 'IPv6 не настроен', variant: 'muted' };
+    case 'probe_not_configured': return { short: 'IPv6-проба не настроена', variant: 'muted' };
+    case 'not_checked': return { short: 'IPv6 не проверен', variant: 'muted' };
+    case 'no_route': return { short: 'нет IPv6-маршрута', variant: 'err' };
+    case 'unreachable': return { short: 'IPv6-цель недоступна', variant: 'err' };
+    case 'ok': return { short: 'IPv6 работает', variant: 'ok' };
+    case 'checking': return { short: 'IPv6 проверяется', variant: 'muted' };
+    default: return { short: 'IPv6: неизвестно', variant: 'muted' };
+  }
+}

@@ -135,6 +135,12 @@ func TestWarpGenerateDownloadOnly(t *testing.T) {
 		if !strings.Contains(cf.WG, "PrivateKey = ") {
 			t.Error("WG-текст без приватного ключа (он нужен для внешнего клиента)")
 		}
+		for _, text := range []string{cf.WG, cf.AWG} {
+			if !strings.Contains(text, "Address = 172.16.0.2, 2606:4700:1111::/128") ||
+				!strings.Contains(text, "AllowedIPs = 0.0.0.0/0, ::/0") {
+				t.Errorf("скачиваемый WARP-конфиг не dual-stack:\n%s", text)
+			}
+		}
 		if !strings.Contains(cf.AWG, "Jc = 4") || !strings.Contains(cf.AWG, "I1 = <b 0x494e56495445") {
 			t.Error("AWG-текст без полей обфускации 2.0")
 		}
@@ -398,8 +404,11 @@ func TestWarpGeneratePoolForcesFullTunnel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(stored), "AllowedIPs = 0.0.0.0/0\n") || strings.Contains(string(stored), "youtube") {
-		t.Error("пул-режим должен форсировать полный туннель")
+	// Полный туннель теперь dual-stack: Cloudflare выдаёт v6-адрес,
+	// поэтому AllowedIPs = 0.0.0.0/0, ::/0 (подсети из запроса - нет).
+	if !strings.Contains(string(stored), "Address = 172.16.0.2, 2606:4700:1111::/128\n") ||
+		!strings.Contains(string(stored), "AllowedIPs = 0.0.0.0/0, ::/0\n") || strings.Contains(string(stored), "203.0.113") {
+		t.Error("пул-режим должен форсировать полный туннель (v4+v6, без подсетей запроса)")
 	}
 	var plan struct {
 		Warnings []string `json:"warnings"`
@@ -415,7 +424,7 @@ func TestPoolWarpAddRequiresWarpPool(t *testing.T) {
 	ts, fb, st := warpTestServer(t)
 
 	// Чужой пул (конфиг мимо варповых сетей) - отказ 409.
-	raw := warp.BuildConfig(strings.Repeat("A", 43)+"=", "10.2.0.2",
+	raw := warp.BuildConfig(strings.Repeat("A", 43)+"=", "10.2.0.2", "",
 		strings.Repeat("B", 43)+"=", "203.0.113.50:51820", []string{"0.0.0.0/0"})
 	cfg, err := wgconf.Parse(raw)
 	if err != nil {
@@ -459,6 +468,14 @@ func TestPoolWarpAddRequiresWarpPool(t *testing.T) {
 	p, _ := st.Pool("warp")
 	if len(p.Configs) != 2 {
 		t.Fatalf("в пуле %d конфигов, ожидали 2", len(p.Configs))
+	}
+	added, err := os.ReadFile(filepath.Join(st.PoolDir("warp"), p.Configs[1].File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(added), "Address = 172.16.0.2, 2606:4700:1111::/128\n") ||
+		!strings.Contains(string(added), "AllowedIPs = 0.0.0.0/0, ::/0\n") {
+		t.Fatalf("добавленный в существующий пул WARP-конфиг не dual-stack:\n%s", added)
 	}
 }
 
@@ -621,6 +638,9 @@ func TestWarpGenerateCustomAddress(t *testing.T) {
 		}
 		if !strings.Contains(plan.Configs[i].WG, "Address = "+want) {
 			t.Fatalf("конфиг %d без адреса %s:\n%s", i, want, plan.Configs[i].WG)
+		}
+		if !strings.Contains(plan.Configs[i].WG, "Address = "+want+", 2606:4700:1111::/128") {
+			t.Fatalf("замена локального IPv4 потеряла адрес Cloudflare IPv6:\n%s", plan.Configs[i].WG)
 		}
 	}
 	// Плохой адрес - отказ ДО регистраций

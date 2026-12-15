@@ -16,18 +16,41 @@ const (
 	DefaultKeepalive = 25
 )
 
-// BuildConfig - текст конфига: v4-адрес из ответа регистрации, пир -
-// Cloudflare из того же ответа. allowedIPs пустым не бывает (AllowedIPs
-// ставит дефолт).
-func BuildConfig(private, addressV4, peerPublic, endpoint string, allowedIPs []string) []byte {
+// BuildConfig - текст конфига: адреса из ответа регистрации (IPv4 обязателен,
+// IPv6 - если Cloudflare его выдал), пир - Cloudflare из того же ответа.
+// allowedIPs пустым не бывает (AllowedIPs ставит дефолт). Dual-stack:
+// IPv6-адрес уходит во вторую строку Address через запятую; для полного
+// туннеля в AllowedIPs добавляется ::/0. Выборочные AllowedIPs не расширяются
+// автоматически. Без IPv6-адреса конфиг остаётся прежним.
+func BuildConfig(private, addressV4, addressV6, peerPublic, endpoint string, allowedIPs []string) []byte {
+	addr := addressV4
+	if addressV6 != "" {
+		v6 := addressV6
+		if !strings.Contains(v6, "/") {
+			v6 += "/128"
+		}
+		addr += ", " + v6
+	}
+	withV6 := false
+	ips := make([]string, 0, len(allowedIPs)+1)
+	for _, a := range allowedIPs {
+		ips = append(ips, a)
+		if strings.Contains(a, ":") {
+			withV6 = true
+		}
+	}
+	fullTunnel := len(allowedIPs) == 0 || (len(allowedIPs) == 1 && allowedIPs[0] == "0.0.0.0/0")
+	if addressV6 != "" && fullTunnel && !withV6 {
+		ips = append(ips, "::/0")
+	}
 	var b strings.Builder
 	b.WriteString("[Interface]\n")
 	b.WriteString("PrivateKey = " + private + "\n")
-	b.WriteString("Address = " + addressV4 + "\n")
+	b.WriteString("Address = " + addr + "\n")
 	b.WriteString("MTU = " + strconv.Itoa(DefaultMTU) + "\n")
 	b.WriteString("\n[Peer]\n")
 	b.WriteString("PublicKey = " + peerPublic + "\n")
-	b.WriteString("AllowedIPs = " + strings.Join(allowedIPs, ", ") + "\n")
+	b.WriteString("AllowedIPs = " + strings.Join(ips, ", ") + "\n")
 	b.WriteString("Endpoint = " + endpoint + "\n")
 	b.WriteString("PersistentKeepalive = " + strconv.Itoa(DefaultKeepalive) + "\n")
 	return []byte(b.String())

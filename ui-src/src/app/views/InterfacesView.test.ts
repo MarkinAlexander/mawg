@@ -26,7 +26,7 @@ function apiStub(routes: Record<string, unknown | ((init?: { method?: string; bo
 const fixtures: IfaceInfo[] = [
   { device: 'Awg0', slot: 'Awg0', description: 'proton', mode: 'managed', pool: 'proton', linkUp: true, connected: true, handshakeAgo: -1,
     probeOk: true, probeMs: 152, probeAt: Math.floor(Date.now() / 1000) - 42, probeStatus: 'ok (handshake 3s ago, http 152ms)' },
-  { device: 'nwg7', description: 'провайдерский WG', mode: 'external', linkUp: true, connected: true, handshakeAgo: 25, probe: { type: 'http', target: PROBE_HTTP, maxRttMs: 300 }, probeStatus: 'проба: ок (45ms)' },
+  { device: 'nwg7', description: 'провайдерский WG', mode: 'external', linkUp: true, connected: true, handshakeAgo: 25, probe: { type: 'http', target: PROBE_HTTP, maxRttMs: 300 }, probeStatus: 'проба: ок (45ms)', probeV6Status: 'no_route' },
   { device: 'wg11', mode: 'external', linkUp: false, connected: false, handshakeAgo: -1, probe: null, probeStatus: 'проба: не прошла (dial tcp 1.1.1.1: i/o timeout)' },
   { device: 'tun1', description: 'движок', mode: 'hidden', linkUp: true, connected: true, handshakeAgo: -1 },
 ];
@@ -155,6 +155,7 @@ describe('InterfacesView - карточка «Интерфейсы роутер�
     expect(rowTexts[0]).not.toContain('скрыть');
     expect(rowTexts[1]).toContain('nwg7');
     expect(rowTexts[1]).toContain('handshake 25с назад');
+    expect(rowTexts[1]).toContain('нет IPv6-маршрута');
     expect(rowTexts[2]).toContain('wg11');
 
     // бейджи up/down: up - зелёный, down - красный (external)
@@ -244,6 +245,24 @@ describe('InterfacesView - диалог пробы интерфейса', () => 
       expect(JSON.parse(put![1]!.body as string)).toEqual({ type: 'icmp', target: '9.9.9.9', maxRttMs: 300 });
     });
     await vi.waitFor(() => expect(useIfaces().state.list[1].mode).toBe('external')); // перечитан
+    w.unmount();
+  });
+
+  it('отдельно сохраняет IPv6-пробу интерфейса', async () => {
+    const { w, f } = await makeView();
+    await ifCard(w).find('button[title="проверка настроена"]').trigger('click');
+    await nextTick();
+    const dlg = w.findAll('dialog').find((d) => d.find('h3').text() === 'Проверка интерфейса nwg7')!;
+    const target = dlg.find('input[placeholder="2606:4700:4700::1111"]');
+    expect(target.exists()).toBe(true);
+    await target.setValue('2606:4700:4700::1111');
+    await btn(dlg, 'Сохранить IPv6-пробу')[0].trigger('click');
+    await vi.waitFor(() => {
+      const put = f.mock.calls.find((c) => (c[0] as string).endsWith('/ifaces/nwg7/probe-v6'));
+      expect(put).toBeTruthy();
+      expect(JSON.parse(put![1]!.body as string)).toEqual({ type: 'icmp', target: '2606:4700:4700::1111' });
+    });
+    expect(f.mock.calls.some((c) => (c[0] as string).endsWith('/ifaces/nwg7/probe') && c[1]?.method === 'PUT')).toBe(false);
     w.unmount();
   });
 

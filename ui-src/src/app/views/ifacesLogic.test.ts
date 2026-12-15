@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PROBE_DEFAULTS, probeBadgeOf, probeTypeOf, targetOnTypeChange, poolProbeBadge } from './ifacesLogic'
+import { PROBE_DEFAULTS, probeBadgeOf, probeTypeOf, targetOnTypeChange, poolProbeBadge, ipv6BadgeOf } from './ifacesLogic'
 
 describe('ifacesLogic', () => {
   it('probeTypeOf: URL - http, IP и пустое - icmp (легаси probeTypeOf)', () => {
@@ -39,5 +39,16 @@ describe('ifacesLogic', () => {
       .toEqual({ short: 'проба: не прошла', detail: '', ok: false });
     expect(poolProbeBadge({ probeOk: false, probeMs: 900, probeStatus: 'http 900ms выше порога 500ms' }))
       .toEqual({ short: 'проба: не прошла', detail: '', ok: false });
+  });
+
+  it('ipv6BadgeOf distinguishes route, check and reachability states', () => {
+    expect(ipv6BadgeOf('not_configured')).toEqual({ short: 'IPv6 не настроен', variant: 'muted' });
+    expect(ipv6BadgeOf('probe_not_configured')).toEqual({ short: 'IPv6-проба не настроена', variant: 'muted' });
+    expect(ipv6BadgeOf('not_checked')).toEqual({ short: 'IPv6 не проверен', variant: 'muted' });
+    expect(ipv6BadgeOf('no_route')).toEqual({ short: 'нет IPv6-маршрута', variant: 'err' });
+    expect(ipv6BadgeOf('unreachable')).toEqual({ short: 'IPv6-цель недоступна', variant: 'err' });
+    expect(ipv6BadgeOf('ok')).toEqual({ short: 'IPv6 работает', variant: 'ok' });
+    expect(ipv6BadgeOf('checking')).toEqual({ short: 'IPv6 проверяется', variant: 'muted' });
+    expect(ipv6BadgeOf('unknown')).toEqual({ short: 'IPv6: неизвестно', variant: 'muted' });
   });
 });

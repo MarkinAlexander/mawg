@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"mawg/internal/wgconf"
@@ -37,6 +38,10 @@ func GenerateOne(ctx context.Context, c *Client, endpoint string, allowedIPs []s
 			return wgconf.NamedConfig{}, nil, err
 		}
 	}
+	addressV6 := strings.TrimSpace(dev.AddressV6)
+	if addressV6 == "" {
+		return wgconf.NamedConfig{}, nil, errors.New("Cloudflare не выдал IPv6-адрес WARP; конфиг не создан")
+	}
 	ep := endpoint
 	if ep == "" {
 		ep = dev.PeerEndpoint // из ответа: engage.cloudflareclient.com:2408
@@ -48,10 +53,15 @@ func GenerateOne(ctx context.Context, c *Client, endpoint string, allowedIPs []s
 	// там было АВГ» - конфиг в пуле сразу с полями AWG 2.0 (уровень
 	// awg2): прозрачная обфускация warp-generator/LxBox + I1/I2 SIP-пара.
 	// Чистый WG-вариант для скачивания выводится StripAWGParams'ом.
-	raw := WithAWGFields(BuildConfig(private, dev.AddressV4, dev.PeerPublic, ep, allowedIPs))
+	// WARP-конфиг создаётся только если Cloudflare выдал IPv6; для полного
+	// туннеля этот адрес дополняется ::/0 в AllowedIPs.
+	raw := WithAWGFields(BuildConfig(private, dev.AddressV4, addressV6, dev.PeerPublic, ep, allowedIPs))
 	cfg, err := wgconf.Parse(raw)
 	if err != nil {
 		return wgconf.NamedConfig{}, nil, fmt.Errorf("собранный конфиг не прошёл разбор: %v", err)
+	}
+	if cfg.FirstIPv6() == "" {
+		return wgconf.NamedConfig{}, nil, errors.New("Cloudflare не выдал корректный IPv6-адрес WARP; конфиг не создан")
 	}
 	return wgconf.NamedConfig{
 		OriginalName: "WARP " + ep,
