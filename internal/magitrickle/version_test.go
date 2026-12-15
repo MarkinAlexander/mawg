@@ -51,6 +51,15 @@ func TestFlavorOf(t *testing.T) {
 	}{
 		{"0.8.2-rev3-mawg-c-kn", FlavorMtC},   // KN-сборка mt-c (kinetic_build_kn.sh)
 		{"0.8.2-rev3-mawg-c", FlavorMtC},      // mt-c без KN-суффикса
+		{"0.8.2-rev25-mawg-matm1", FlavorMatM}, // движок matm
+		{"0.8.2-rev26-mawg-matm2", FlavorMatM},
+		{"0.8.2-mawg-matm", FlavorMatM}, // flavor не зависит от rev
+		// неоднозначные строки: приоритет = порядок проверок FlavorOf,
+		// позиция маркера в строке не влияет
+		{"0.8.2-rev25-mawg-matm1-mawg-c", FlavorMtC},
+		{"0.8.2-rev25-mawg-c-mawg-matm1", FlavorMtC},
+		{"0.8.2-rev25-mawg-dev-mawg-matm1", FlavorMatM},
+		{"0.8.2-rev25-mawg-matm1-mawg-dev", FlavorMatM},
 		{"0.8.2-rev16-mawg-dev", FlavorGoFork},
 		{"0.8.2-rev14-mawgfix1", FlavorGoFork}, // старые суффиксы Go-форка
 		{"0.8.2-rev4-mawgfix2", FlavorGoFork},

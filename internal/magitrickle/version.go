@@ -117,22 +117,27 @@ func RevOf(version string) int {
 }
 
 // MtFlavor - семейство бэкенда MT по строке версии: mt-c (форк на C,
-// суффикс -mawg-c), наш Go-форк (подстрока mawg: -mawg-dev и старые
-// -mawgfix1/2) или апстрим (в т.ч. бинари без /api/v1/version - строка
-// пустая или нечитаемая).
+// суффикс -mawg-c), matm (движок mawg, суффикс -mawg-matm), наш Go-форк
+// (подстрока mawg: -mawg-dev и старые -mawgfix1/2) или апстрим (в т.ч.
+// бинари без /api/v1/version - строка пустая или нечитаемая).
 type MtFlavor string
 
 const (
 	FlavorMtC      MtFlavor = "mawg-c"
+	FlavorMatM     MtFlavor = "mawg-matm"
 	FlavorGoFork   MtFlavor = "mawg-dev"
 	FlavorUpstream MtFlavor = "upstream"
 )
 
 // FlavorOf - flavor бэкенда MT из строки версии. Порядок проверок важен:
-// "-mawg-c" сама содержит "mawg", поэтому mt-c детектится первой.
+// специфические flavor раньше общего "mawg" ("-mawg-c" и "-mawg-matm"
+// сами содержат подстроку "mawg").
 func FlavorOf(version string) MtFlavor {
 	if strings.Contains(version, "-mawg-c") {
 		return FlavorMtC
+	}
+	if strings.Contains(version, "-mawg-matm") {
+		return FlavorMatM
 	}
 	if strings.Contains(version, "mawg") {
 		return FlavorGoFork
