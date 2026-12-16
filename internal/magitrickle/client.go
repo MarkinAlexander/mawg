@@ -188,10 +188,17 @@ type statusError struct {
 	method string
 	path   string
 	code   int
+	// body - текст ошибки MagiTrickle из тела ответа (живой кейс
+	// 17.12.2026: голый «status 500» в тосте панели ничего не говорит,
+	// а MT уже несёт причину - нетфилтер-ошибки применения)
+	body string
 }
 
 func (e *statusError) Error() string {
-	return fmt.Sprintf("%s %s: status %d", e.method, e.path, e.code)
+	if e.body != "" {
+		return fmt.Sprintf("MagiTrickle %s %s: status %d: %s", e.method, e.path, e.code, e.body)
+	}
+	return fmt.Sprintf("MagiTrickle %s %s: status %d", e.method, e.path, e.code)
 }
 
 // ретраить можно только ошибки до доставки запроса: ответ с ошибкой или
@@ -235,7 +242,10 @@ func (c *Client) call(ctx context.Context, method, path string, body any, out an
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return &statusError{method: method, path: path, code: resp.StatusCode}
+		// причина отказа MagiTrickle - в теле; без него панель видит
+		// только «status 500» и не понимает, что именно не применилось
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return &statusError{method: method, path: path, code: resp.StatusCode, body: strings.TrimSpace(string(msg))}
 	}
 	if out != nil {
 		return json.NewDecoder(resp.Body).Decode(out)
