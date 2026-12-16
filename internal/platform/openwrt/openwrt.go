@@ -313,6 +313,7 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 	if _, err := run("ifup", name); err != nil {
 		return fmt.Errorf("ifup: %v", err)
 	}
+	ensureProbePins(pool, cfg, name)
 	return nil
 }
 
@@ -367,14 +368,10 @@ func probeRoute(probeHost, name string) []string {
 	}
 }
 
-// probeRouteV6 - пин маршрута v6-цели пробы (аналог v4-пина 1.1.1.1/32):
-// route_allowed_ip='0' не создаёт ядровых маршрутов из AllowedIPs, и без
-// пина ping -6 падает «Network unreachable» ещё до туннеля - v6 WARP при
-// живом туннеле выглядел «недоступным» (живой кейс owrt 16.12.2026).
-// Только для конфигов с v6-адресом; цель - заданный literal IPv6 или
-// авто-цель; http-цель не пинится (AAAA динамический, ей нужен ::/0 или
-// свой маршрут - осознанное ограничение).
-func probeRouteV6(pool store.Pool, cfg wgconf.Config, name string) []string {
+// probeV6PinTarget - цель route6-пина пробы: заданный literal IPv6 или
+// авто-цель для конфигов с v6-адресом; "" - пин не нужен (http-цель с
+// динамическим AAAA или туннель без v6).
+func probeV6PinTarget(pool store.Pool, cfg wgconf.Config) string {
 	hasV6 := false
 	for _, a := range cfg.Addresses {
 		if strings.Contains(a, ":") {
@@ -383,25 +380,52 @@ func probeRouteV6(pool store.Pool, cfg wgconf.Config, name string) []string {
 		}
 	}
 	if !hasV6 {
-		return nil
+		return ""
 	}
-	target := ""
 	if p := pool.Settings.ProbeV6; p != nil {
 		ip := net.ParseIP(p.Target)
 		if ip == nil || ip.To4() != nil {
 			// явно заданная http-цель: пин не нужен и невозможен (AAAA
 			// динамический) - осознанное ограничение
-			return nil
+			return ""
 		}
-		target = p.Target
+		return p.Target
 	}
+	return platform.DefaultProbeV6Target
+}
+
+// probeRouteV6 - пин маршрута v6-цели пробы (аналог v4-пина 1.1.1.1/32):
+// route_allowed_ip='0' не создаёт ядровых маршрутов из AllowedIPs, и без
+// пина ping -6 падает «Network unreachable» ещё до туннеля - v6 WARP при
+// живом туннеле выглядел «недоступным» (живой кейс owrt 16.12.2026).
+// Только для конфигов с v6-адресом; цель - заданный literal IPv6 или
+// авто-цель; http-цель не пинится (AAAA динамический, ей нужен ::/0 или
+// свой маршрут - осознанное ограничение).
+func probeRouteV6(pool store.Pool, cfg wgconf.Config, name string) []string {
+	target := probeV6PinTarget(pool, cfg)
 	if target == "" {
-		target = platform.DefaultProbeV6Target
+		return nil
 	}
 	return []string{
 		"add network route6",
 		"set network.@route6[-1].interface='" + name + "'",
 		"set network.@route6[-1].target='" + target + "'",
+	}
+}
+
+// ensureProbePins - гарантия пинов пробы в kernel: netifd после
+// reload+ifup иногда не ставит статические uci-маршруты (живой кейс owrt
+// 17.12.2026: пин route6 пробы warp был в uci, в kernel не появился -
+// авто-проба v6 отвечала «unreachable» при живом туннеле и рабочем
+// policy-маршруте группы; повторный ifup руками ставил). Ставим
+// напрямую и идемпотентно (replace дублей не плодит); отказ не фатален:
+// uci-пин остаётся, netifd может поставить его позже.
+func ensureProbePins(pool store.Pool, cfg wgconf.Config, name string) {
+	if store.ValidProbeHost(pool.Settings.ProbeHost) {
+		_, _ = run("ip", "route", "replace", pool.Settings.ProbeHost, "dev", name)
+	}
+	if target := probeV6PinTarget(pool, cfg); target != "" {
+		_, _ = run("ip", "-6", "route", "replace", target, "dev", name)
 	}
 }
 
