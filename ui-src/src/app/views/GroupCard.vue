@@ -27,7 +27,7 @@ const {
   devPoolOf, goPool, run, ruleRows, onDetToggle,
   er, editRule, saveRule, cancelRule,
   nrType, nrValue, nrBusy, nrTypeOf, addRule,
-  openImport, copyRules, delGroup, bulkBusy, bulkRules, hideOffRulesFlag, editGroup,
+  openImport, copyRules, delGroup, bulkBusy, bulkRules, hideOffRulesFlag, editGroup, openOverride,
 } = inject(GROUPS_LIST)!;
 </script>
 
@@ -177,6 +177,17 @@ const {
         @click="copyRules(g)"
       >
         <UiIcon name="copy" />
+      </UiButton>
+      <!-- «Привязка IP» отдельным окном (слово владельца 16.12.2026):
+           видимость как у прежней секции в настройках группы - rev27+,
+           не каскад и не блокировка -->
+      <UiButton
+        v-if="state.overrideCapable && !g.cascade && g.interface !== 'blackhole'"
+        variant="icon"
+        tooltip="привязка IP: подмена адреса назначения (отдельное окно)"
+        @click="openOverride(g)"
+      >
+        <UiIcon name="link" />
       </UiButton>
       <UiSwitch
         :model-value="g.enable"

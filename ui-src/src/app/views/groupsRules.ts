@@ -21,6 +21,8 @@ import {
 // GroupCard/GroupsList остаются с прежними именами, без prop-дреллинга
 export interface GroupsListCtx extends ReturnType<typeof useGroupsList> {
   editGroup: (g: GroupView) => void
+  // отдельное окно «Привязка IP» (слово владельца 16.12.2026)
+  openOverride: (g: GroupView) => void
 }
 export const GROUPS_LIST: InjectionKey<GroupsListCtx> = Symbol('groups-list')
 

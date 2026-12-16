@@ -30,6 +30,10 @@ export const SEARCH_SVG =
 // углом + верхний прямоугольник-затвор
 export const SAVE_SVG =
   '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><rect x="8" y="3" width="7" height="5"/></svg>'
+// звено цепи «Привязка IP» (слово владельца 16.12.2026): отдельное окно
+// подмены адреса назначения открывается кнопкой в строке группы
+export const LINK_SVG =
+  '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
 
 export type IconName =
   | 'grip'
@@ -41,6 +45,7 @@ export type IconName =
   | 'copy'
   | 'search'
   | 'save'
+  | 'link'
   | 'eye'
   | 'eye-off'
   | 'x'
@@ -65,6 +70,7 @@ export const ICONS: Record<IconName, string> = {
   copy: COPY_SVG,
   search: SEARCH_SVG,
   save: SAVE_SVG,
+  link: LINK_SVG,
   eye: EYE_SVG,
   'eye-off': EYE_OFF_SVG,
   x: X_SVG,

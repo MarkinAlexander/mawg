@@ -15,6 +15,7 @@ import {
 } from './groupsRules'
 import CascadeDialog from './CascadeDialog.vue'
 import GroupDialog from './GroupDialog.vue'
+import GroupOverrideDialog from './GroupOverrideDialog.vue'
 import GroupsList from './GroupsList.vue'
 
 // Фаза 3.7 «Группы правил» (легаси #rulescard, renderRules 1591): пресеты
@@ -59,7 +60,15 @@ function editGroup(g: GroupView): void {
   editing.value = g;
   editOpen.value = true;
 }
-provide(GROUPS_LIST, { ...list, editGroup });
+// «Привязка IP» отдельным окном (слово владельца 16.12.2026): кнопка в
+// строке группы, не секция в настройках
+const overrideOpen = ref(false);
+const overrideGroup = ref<GroupView | null>(null);
+function openOverride(g: GroupView): void {
+  overrideGroup.value = g;
+  overrideOpen.value = true;
+}
+provide(GROUPS_LIST, { ...list, editGroup, openOverride });
 
 const dupsOpen = ref(false);
 const dupsList = computed(() => dupsEntries(state.groups, state.duplicates, searchQ.value));
@@ -366,6 +375,12 @@ onMounted(openFromLink);
     <GroupDialog
       v-model:open="editOpen"
       :group="editing"
+    />
+
+    <GroupOverrideDialog
+      v-model:open="overrideOpen"
+      :group-id="overrideGroup?.id || ''"
+      :group-name="overrideGroup?.name"
     />
 
     <CascadeDialog v-model:open="cascadeOpen" />
