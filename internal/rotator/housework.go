@@ -3,9 +3,11 @@ package rotator
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"mawg/internal/magitrickle"
+	"mawg/internal/platform"
 	"mawg/internal/store"
 )
 
@@ -117,6 +119,9 @@ func (e *Engine) suspendGroups(p store.Pool) {
 			pol := e.store.GroupPolicy(g.ID)
 			switch {
 			case pol.OnDead == store.PolicyIface && pol.Iface != "" && pol.Iface != dev:
+				if !e.groupIPv6CandidateReady(pol.Iface, *g) {
+					continue
+				}
 				degraded[g.ID] = store.DegradedGroup{OrigIface: g.Interface, Mode: store.PolicyIface + ":" + pol.Iface}
 				g.Interface = pol.Iface
 				changed = true
@@ -174,11 +179,17 @@ func (e *Engine) rebindGroups(p store.Pool, targetDevice string) {
 			pol := e.store.GroupPolicy(g.ID)
 			if g.Enable {
 				if pol.OnDead == store.PolicyIface && pol.Iface != "" && pol.Iface != dev {
+					if !e.groupIPv6CandidateReady(pol.Iface, *g) {
+						continue
+					}
 					degraded[g.ID] = store.DegradedGroup{OrigIface: g.Interface, Mode: store.PolicyIface + ":" + pol.Iface}
 					g.Interface = pol.Iface
 					changed = true
 					continue
 				}
+			}
+			if !e.groupIPv6CandidateReady(targetDevice, *g) {
+				continue
 			}
 			g.Interface = targetDevice
 			rebound = append(rebound, g.ID)
@@ -220,16 +231,21 @@ func (e *Engine) restoreReboundGroups(p store.Pool) bool {
 	for _, id := range st.ReboundGroups {
 		restore[id] = true
 	}
-	var restored []string
+	var restored, pending []string
 	err := e.applyGroupChanges(p.Name, func(groups []magitrickle.Group) bool {
 		changed := false
 		for i := range groups {
 			g := &groups[i]
-			if restore[g.ID] && g.Interface != dev {
-				g.Interface = dev
-				restored = append(restored, g.ID)
-				changed = true
+			if !restore[g.ID] || g.Interface == dev {
+				continue
 			}
+			if !e.groupIPv6CandidateReady(dev, *g) {
+				pending = append(pending, g.ID)
+				continue
+			}
+			g.Interface = dev
+			restored = append(restored, g.ID)
+			changed = true
 		}
 		return changed
 	})
@@ -237,17 +253,89 @@ func (e *Engine) restoreReboundGroups(p store.Pool) bool {
 		return false
 	}
 	e.store.MutateState(p.Name, func(s *store.PoolState) {
-		s.ReboundGroups = nil
+		s.ReboundGroups = pending
 	})
 	if len(restored) > 0 {
 		e.store.LogEvent(p.Name, "magitrickle", "groups rebound back to "+dev+": "+fmt.Sprint(restored))
 	}
-	return true
+	return len(pending) == 0
 }
 
 // checkGroupPolicies: политики групп на внешних интерфейсах и страховка
 // для групп пулов (ручной down, отложенный при мёртвом WAN откат), плюс
 // периодическая пере-резолюция доменов каскадов.
+func ipv6OverrideTargets(group magitrickle.Group) []string {
+	if group.IpOverride == nil || !group.IpOverride.Enabled {
+		return nil
+	}
+	var targets []string
+	for _, rule := range group.IpOverride.Rules {
+		if rule.On != nil && !*rule.On {
+			continue
+		}
+		if addr, err := netip.ParseAddr(rule.Target); err == nil && addr.Is6() {
+			targets = append(targets, rule.Target)
+		}
+	}
+	return targets
+}
+
+func (e *Engine) ipv6GroupStatus(device string, group magitrickle.Group) string {
+	targets := ipv6OverrideTargets(group)
+	if len(targets) == 0 {
+		return IPv6StatusOK
+	}
+	routes, ok := e.ipv6RouteSnapshot()
+	if !ok {
+		return IPv6StatusUnknown
+	}
+	if !platform.HasIPv6Route(routes, device) {
+		return IPv6StatusNotConfigured
+	}
+	for _, target := range targets {
+		if !platform.HasIPv6RouteTo(routes, device, target) {
+			return IPv6StatusNoRoute
+		}
+	}
+	probe := e.ipv6ProbeForDevice(device)
+	return e.ipv6ProbeStatus(device, probe)
+}
+
+func (e *Engine) ipv6ProbeForDevice(device string) *store.ProbeConfig {
+	for _, pool := range e.store.Pools() {
+		if pool.DeviceName() == device {
+			return pool.Settings.ProbeV6
+		}
+	}
+	return e.store.IfaceProbeV6(device)
+}
+
+func (e *Engine) groupInterfaceHealth(group magitrickle.Group, device string, health map[string]bool) (bool, bool) {
+	base, known := health[device]
+	if !known || !base || len(ipv6OverrideTargets(group)) == 0 {
+		return base, known
+	}
+	switch e.ipv6GroupStatus(device, group) {
+	case IPv6StatusOK:
+		return true, true
+	case IPv6StatusNotConfigured, IPv6StatusNoRoute, IPv6StatusUnreachable:
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func (e *Engine) groupIPv6CandidateReady(device string, group magitrickle.Group) bool {
+	return e.ipv6GroupStatus(device, group) == IPv6StatusOK
+}
+
+func (e *Engine) IPv6GroupStatus(group magitrickle.Group) string {
+	if len(ipv6OverrideTargets(group)) == 0 {
+		return e.ipv6ProbeStatus(group.Interface, e.ipv6ProbeForDevice(group.Interface))
+	}
+	return e.ipv6GroupStatus(group.Interface, group)
+}
+
 func (e *Engine) checkGroupPolicies() {
 	if e.mt == nil {
 		return
@@ -355,7 +443,7 @@ func (e *Engine) checkGroupPolicies() {
 				}
 				continue
 			}
-			origHealthy, known := health[dg.OrigIface]
+			origHealthy, known := e.groupInterfaceHealth(g, dg.OrigIface, health)
 			if !known || !origHealthy {
 				e.polOks[g.ID] = 0
 			}
@@ -365,10 +453,12 @@ func (e *Engine) checkGroupPolicies() {
 			if dg.Mode == store.PolicyIface && g.Interface == dg.OrigIface {
 				if known && !origHealthy && pol.OnDead == store.PolicyIface &&
 					pol.Iface != "" && pol.Iface != g.Interface && g.Enable {
-					// clearDeg нельзя: pending ниже вернёт флаг (иначе
-					// потерялся бы обратный возврат на исходник)
-					acts[g.ID] = action{iface: pol.Iface}
-					pending[g.ID] = store.DegradedGroup{OrigIface: dg.OrigIface, Mode: store.PolicyIface}
+					if e.groupIPv6CandidateReady(pol.Iface, g) {
+						// clearDeg нельзя: pending ниже вернёт флаг (иначе
+						// потерялся бы обратный возврат на исходник)
+						acts[g.ID] = action{iface: pol.Iface}
+						pending[g.ID] = store.DegradedGroup{OrigIface: dg.OrigIface, Mode: store.PolicyIface}
+					}
 				} else {
 					acts[g.ID] = action{clearDeg: true}
 				}
@@ -394,7 +484,7 @@ func (e *Engine) checkGroupPolicies() {
 			}
 			continue
 		}
-		healthy, known := health[g.Interface]
+		healthy, known := e.groupInterfaceHealth(g, g.Interface, health)
 		if !known || healthy {
 			e.polFails[g.ID] = 0
 			e.polOks[g.ID] = 0
@@ -416,7 +506,7 @@ func (e *Engine) checkGroupPolicies() {
 				pending[g.ID] = store.DegradedGroup{OrigIface: g.Interface, Mode: store.PolicyDirect}
 			}
 		case store.PolicyIface:
-			if pol.Iface != "" && pol.Iface != g.Interface && g.Enable {
+			if pol.Iface != "" && pol.Iface != g.Interface && g.Enable && e.groupIPv6CandidateReady(pol.Iface, g) {
 				acts[g.ID] = action{iface: pol.Iface}
 				pending[g.ID] = store.DegradedGroup{OrigIface: g.Interface, Mode: store.PolicyIface}
 			}
@@ -497,14 +587,25 @@ func (e *Engine) restoreDegraded(dev string) bool {
 	for _, id := range ids {
 		restore[id] = degraded[id]
 	}
+	restored := map[string]bool{}
+	found := map[string]bool{}
 	err := e.applyGroupChanges("policy", func(groups []magitrickle.Group) bool {
 		changed := false
 		for i := range groups {
 			d, ok := restore[groups[i].ID]
-			if !ok || groups[i].Interface == d.OrigIface {
+			if !ok {
+				continue
+			}
+			found[groups[i].ID] = true
+			if groups[i].Interface == d.OrigIface {
+				restored[groups[i].ID] = true
+				continue
+			}
+			if !e.groupIPv6CandidateReady(d.OrigIface, groups[i]) {
 				continue
 			}
 			groups[i].Interface = d.OrigIface
+			restored[groups[i].ID] = true
 			changed = true
 		}
 		return changed
@@ -512,13 +613,20 @@ func (e *Engine) restoreDegraded(dev string) bool {
 	if err != nil {
 		return false
 	}
+	for _, id := range ids {
+		if !found[id] {
+			restored[id] = true
+		}
+	}
 	e.store.MutateDegraded(func(m map[string]store.DegradedGroup) {
-		for _, id := range ids {
+		for id := range restored {
 			delete(m, id)
 		}
 	})
-	e.store.LogEvent("policy", "restore", "основной интерфейс ожил, группы вернулись на "+dev)
-	return true
+	if len(restored) > 0 {
+		e.store.LogEvent("policy", "restore", "основной интерфейс ожил, группы вернулись на "+dev)
+	}
+	return len(restored) == len(ids)
 }
 
 // restorePoolGroups - пул ожил: выключенные и перевязанные при фоллбэке
@@ -557,16 +665,21 @@ func (e *Engine) restoreGroups(p store.Pool, s *store.PoolState) bool {
 	for _, id := range s.DisabledGroups {
 		enable[id] = true
 	}
-	var restored []string
+	var restored, pending []string
 	err := e.applyGroupChanges(p.Name, func(groups []magitrickle.Group) bool {
 		changed := false
 		for i := range groups {
 			g := &groups[i]
-			if enable[g.ID] && !g.Enable {
-				g.Enable = true
-				restored = append(restored, g.ID)
-				changed = true
+			if !enable[g.ID] || g.Enable {
+				continue
 			}
+			if !e.groupIPv6CandidateReady(p.DeviceName(), *g) {
+				pending = append(pending, g.ID)
+				continue
+			}
+			g.Enable = true
+			restored = append(restored, g.ID)
+			changed = true
 		}
 		return changed
 	})
@@ -574,10 +687,10 @@ func (e *Engine) restoreGroups(p store.Pool, s *store.PoolState) bool {
 		return false
 	}
 	e.store.MutateState(p.Name, func(s2 *store.PoolState) {
-		s2.DisabledGroups = nil
+		s2.DisabledGroups = pending
 	})
 	if len(restored) > 0 {
 		e.store.LogEvent(p.Name, "magitrickle", "enabled groups: "+fmt.Sprint(restored))
 	}
-	return true
+	return len(pending) == 0
 }

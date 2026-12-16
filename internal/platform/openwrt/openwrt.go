@@ -3,6 +3,7 @@ package openwrt
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"regexp"
@@ -581,7 +582,7 @@ func (b *Backend) Probe(pool store.Pool, host string) (bool, int, error) {
 }
 
 func (b *Backend) ProbeDevice(device, target string) (bool, int) {
-	cmd := prep(exec.Command("ping", "-I", device, "-c", "1", "-W", "2", target))
+	cmd := prep(exec.Command("ping", platform.PingArgs(device, target)...))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return false, 0
@@ -593,6 +594,14 @@ var sysTunnelRe = regexp.MustCompile(`^(tun|tap|wg|awg)[0-9]+$`)
 
 func (b *Backend) SysTunnels() ([]platform.SlotInfo, error) {
 	return sysTunnelsImpl("/sys/class/net", run)
+}
+
+func (b *Backend) IPv6Routes() (map[string][]netip.Prefix, error) {
+	out, err := run("ip", "-6", "route", "show", "table", "all")
+	if err != nil {
+		return nil, err
+	}
+	return platform.ParseIPv6Routes(out), nil
 }
 
 func sysTunnelsImpl(netDir string, command func(string, ...string) (string, error)) ([]platform.SlotInfo, error) {

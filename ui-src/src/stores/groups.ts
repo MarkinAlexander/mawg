@@ -16,6 +16,7 @@ interface GroupsState {
   sourcesCapable: boolean
   localOnlyCapable: boolean // rev23+: OUTPUT-прыжок условный, «вся локалка» не захватывает роутера
   orderPriority: boolean // rev25+: порядок групп = приоритет, верхняя выигрывает пересечения адресов
+  overrideCapable: boolean // rev27+: MT исполняет IP Override группы (Native Relay)
   duplicates: Record<string, DupInfo[]>
   ifaces: MtIface[] // селекты интерфейсов (легаси MT_IFACES, опрос 60с)
   cycles: PolicyCycles | null // гистерезис политик (легаси loadPolicyCycles)
@@ -43,6 +44,7 @@ const state = reactive<GroupsState>({
   sourcesCapable: true,
   localOnlyCapable: false,
   orderPriority: false,
+  overrideCapable: false,
   duplicates: {},
   ifaces: [],
   cycles: null,
@@ -100,6 +102,7 @@ export function useGroups() {
       state.sourcesCapable = r.sources !== false;
       state.localOnlyCapable = !!r.localOnlyCapable;
       state.orderPriority = !!r.orderPriority;
+      state.overrideCapable = !!r.overrideCapable;
       // 114-док: режим автосохранения и черновик приходят вместе с группами;
       // до кэш-проверки списка - смена черновика без смены групп тоже видна.
       // Поля нет (переходный старый бэкенд) - не затираем draft, полученный

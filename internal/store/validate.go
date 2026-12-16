@@ -2,6 +2,7 @@ package store
 
 import (
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -26,5 +27,23 @@ func ValidProbeTarget(target string) bool {
 		u, err := url.Parse(target)
 		return err == nil && u.Host != ""
 	}
-	return ValidProbeHost(target)
+	ip := net.ParseIP(target)
+	if ip == nil || ip.To4() != nil {
+		return ValidProbeHost(target)
+	}
+	return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() &&
+		!ip.IsMulticast() && !ip.IsUnspecified()
+}
+
+func ValidIPv6ProbeTarget(target string) bool {
+	ip, err := netip.ParseAddr(target)
+	if err != nil || !ip.Is6() || ip.Is4In6() || ip.IsLoopback() || ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	return !netip.MustParsePrefix("2001:db8::/32").Contains(ip)
+}
+
+func ValidIPv6ProbeConfig(probe *ProbeConfig) bool {
+	return probe == nil || ((probe.Type == "" || probe.Type == ProbeTypeICMP) && ValidIPv6ProbeTarget(probe.Target))
 }

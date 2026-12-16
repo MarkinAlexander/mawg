@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,10 +54,14 @@ type Engine struct {
 
 	ifaceAt time.Time
 
-	probeMu     sync.Mutex
-	probeCache  map[string]*probeCacheEntry
-	tunnelAddrs map[string]string
-	tunnelAt    time.Time
+	probeMu      sync.Mutex
+	probeCache   map[probeCacheKey]*probeCacheEntry
+	tunnelAddrs  map[string]string
+	tunnelAt     time.Time
+	ipv6Mu       sync.Mutex
+	ipv6Routes   map[string][]netip.Prefix
+	ipv6RoutesAt time.Time
+	ipv6RoutesOK bool
 
 	casc       *cascade.Manager
 	sniqW      *sniqWorker
@@ -84,6 +89,7 @@ func (e *Engine) ifaceTouched() {
 	e.probeMu.Lock()
 	e.tunnelAt = time.Time{}
 	e.probeMu.Unlock()
+	e.invalidateIPv6Routes()
 }
 
 func (e *Engine) settleAfterIfaceOp() {
@@ -107,7 +113,7 @@ func New(st *store.Store, b platform.Backend, mt *magitrickle.Client) *Engine {
 		wake:          make(chan string, 32),
 		lastApply:     map[string]time.Time{},
 		bundleTrust:   map[string]*bundleTrust{},
-		probeCache:    map[string]*probeCacheEntry{},
+		probeCache:    map[probeCacheKey]*probeCacheEntry{},
 		tunnelAddrs:   map[string]string{},
 		polFails:      map[string]int{},
 		polOks:        map[string]int{},

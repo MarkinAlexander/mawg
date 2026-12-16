@@ -319,6 +319,17 @@ func (c Config) FirstIPv4() string {
 	return ""
 }
 
+// FirstIPv6 - первый IPv6-адрес интерфейса (dual-stack WG/AWG-конфиги);
+// пусто у IPv4-only. Пустая строка - нормальный случай, не ошибка.
+func (c Config) FirstIPv6() string {
+	for _, a := range c.Addresses {
+		if strings.Contains(a, ":") {
+			return a
+		}
+	}
+	return ""
+}
+
 func (c Config) Endpoint() string {
 	if c.Peer.EndpointHost == "" {
 		return ""

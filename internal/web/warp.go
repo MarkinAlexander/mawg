@@ -391,7 +391,8 @@ func (s *Server) warpGenerate(w http.ResponseWriter, r *http.Request) {
 	for _, dev := range devs {
 		_ = s.store.AddWarpDevice(store.WarpDevice{
 			ID: dev.ID, Token: dev.Token, Pool: name,
-			Endpoint: dev.PeerEndpoint, AddressV4: dev.AddressV4, CreatedAt: time.Now(),
+			Endpoint: dev.PeerEndpoint, AddressV4: dev.AddressV4,
+			AddressV6: dev.AddressV6, CreatedAt: time.Now(),
 		})
 	}
 	added, _, err := s.store.AddConfigs(name, ncs)
@@ -534,7 +535,8 @@ func (s *Server) poolWarpAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.AddWarpDevice(store.WarpDevice{
 		ID: dev.ID, Token: dev.Token, Pool: name,
-		Endpoint: ep, AddressV4: dev.AddressV4, CreatedAt: time.Now(),
+		Endpoint: ep, AddressV4: dev.AddressV4,
+		AddressV6: dev.AddressV6, CreatedAt: time.Now(),
 	})
 	added, _, err := s.store.AddConfigs(name, []wgconf.NamedConfig{nc})
 	if err != nil {

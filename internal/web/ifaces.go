@@ -35,16 +35,18 @@ func (s *Server) getEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 type ifaceView struct {
-	Device       string             `json:"device"`
-	Slot         string             `json:"slot,omitempty"`
-	Description  string             `json:"description,omitempty"`
-	Mode         string             `json:"mode"`
-	Pool         string             `json:"pool,omitempty"`
-	LinkUp       bool               `json:"linkUp"`
-	Connected    bool               `json:"connected"`
-	HandshakeAgo int                `json:"handshakeAgo"`
-	Probe        *store.ProbeConfig `json:"probe,omitempty"`
-	ProbeStatus  string             `json:"probeStatus,omitempty"`
+	Device        string             `json:"device"`
+	Slot          string             `json:"slot,omitempty"`
+	Description   string             `json:"description,omitempty"`
+	Mode          string             `json:"mode"`
+	Pool          string             `json:"pool,omitempty"`
+	LinkUp        bool               `json:"linkUp"`
+	Connected     bool               `json:"connected"`
+	HandshakeAgo  int                `json:"handshakeAgo"`
+	Probe         *store.ProbeConfig `json:"probe,omitempty"`
+	ProbeStatus   string             `json:"probeStatus,omitempty"`
+	ProbeV6       *store.ProbeConfig `json:"probeV6,omitempty"`
+	ProbeV6Status string             `json:"probeV6Status,omitempty"`
 	// ProbeOk/ProbeMs/ProbeAt - итог пробы ПУЛА для managed-строки: те же
 	// данные, что в карточке пула (/status), проба не повторяется
 	ProbeOk *bool `json:"probeOk,omitempty"`
@@ -138,6 +140,8 @@ func (s *Server) buildIfaces(r *http.Request) ([]byte, error) {
 		if p, ok := poolByDevice[sl.Device]; ok {
 			v.Mode = store.IfaceManaged
 			v.Pool = p.Name
+			v.ProbeV6 = p.Settings.ProbeV6
+			v.ProbeV6Status = s.engine.PoolIPv6Status(p)
 			// проба пула тем же единственным источником, что и карточка
 			// пула: запрос не дублируется, время пробы переиспользуется
 			v.ProbeOk, v.ProbeMs, v.ProbeAt, _, v.ProbeStatus = s.poolProbeInfo(p)
@@ -149,6 +153,7 @@ func (s *Server) buildIfaces(r *http.Request) ([]byte, error) {
 		if v.Mode != store.IfaceManaged {
 			v.HandshakeAgo = s.backend.IfaceHandshake(sl.Device)
 			v.Probe = s.store.IfaceProbe(sl.Device)
+			v.ProbeV6 = s.store.IfaceProbeV6(sl.Device)
 		}
 		out = append(out, v)
 	}
@@ -157,6 +162,9 @@ func (s *Server) buildIfaces(r *http.Request) ([]byte, error) {
 	for i := range out {
 		if out[i].Mode == store.IfaceExternal && out[i].Probe != nil {
 			out[i].ProbeStatus = s.engine.DeviceProbeStatus(out[i].Device)
+		}
+		if out[i].Mode == store.IfaceExternal {
+			out[i].ProbeV6Status = s.engine.DeviceIPv6Status(out[i].Device)
 		}
 	}
 	return json.Marshal(map[string]any{"interfaces": out})
@@ -204,9 +212,25 @@ func parseProbeBody(r *http.Request) (*store.ProbeConfig, error) {
 		return nil, nil
 	}
 	if !store.ValidProbeTarget(req.Target) {
-		return nil, fmt.Errorf("цель пробы должна быть публичным IPv4 или http(s) URL")
+		return nil, fmt.Errorf("цель пробы должна быть публичным IPv4/IPv6 или http(s) URL")
 	}
 	norm := req.Normalized()
+	return &norm, nil
+}
+
+func parseIPv6ProbeBody(r *http.Request) (*store.ProbeConfig, error) {
+	var req store.ProbeConfig
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return nil, err
+	}
+	if req.Target == "" {
+		return nil, nil
+	}
+	if !store.ValidIPv6ProbeConfig(&req) {
+		return nil, fmt.Errorf("IPv6-проба должна использовать публичный IPv6-адрес и ICMP")
+	}
+	norm := req
+	norm.Type = store.ProbeTypeICMP
 	return &norm, nil
 }
 
@@ -236,6 +260,32 @@ func (s *Server) setIfaceProbe(w http.ResponseWriter, r *http.Request) {
 	}
 	s.engine.CheckBundlesNow()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "probe": probe})
+}
+
+func (s *Server) setIfaceProbeV6(w http.ResponseWriter, r *http.Request) {
+	probe, err := parseIPv6ProbeBody(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	device := r.PathValue("device")
+	if probe != nil {
+		for _, pool := range s.store.Pools() {
+			if pool.DeviceName() == device {
+				writeErr(w, fmt.Errorf("интерфейс %s управляется пулом %q, IPv6-проба настраивается в настройках пула", device, pool.Name))
+				return
+			}
+		}
+	}
+	if err := s.store.SetIfaceProbeV6(device, probe); err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.ifaceCache.reset()
+	s.store.LogEvent("ifaces", "probe-v6", device+" IPv6 probe "+map[bool]string{true: "set", false: "cleared"}[probe != nil])
+	s.engine.InvalidateProbeStatus(device)
+	s.engine.CheckBundlesNow()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "probeV6": probe})
 }
 
 func (s *Server) getWANProbe(w http.ResponseWriter, r *http.Request) {

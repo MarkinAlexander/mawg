@@ -181,6 +181,16 @@ func (s *Server) mtOrderPriorityCapable(ctx context.Context) bool {
 	return magitrickle.OrderPrioritySupported(magitrickle.ConfigVersion(data))
 }
 
+// mtOverrideCapable - форк исполняет IP Override группы (rev27+: модель
+// Group.IpOverride, REDIRECT-перехват в цепочках групп, Native Relay,
+// GET /api/v1/relay/status). Порядок тот же, что у orderPriority
+// (фолбэк на configVersion дискового конфига). До rev27 endpoints
+// отвечают 409, а UI не показывает функцию и не отправляет поле
+// ipOverride в PUT группы (§15 ТЗ переноса).
+func (s *Server) mtOverrideCapable(ctx context.Context) bool {
+	return magitrickle.IpOverrideSupported(s.mtRealVersion(ctx))
+}
+
 // mtRealVersion - версия РАБОТАЮЩЕГО бинаря MagiTrickle, а не opkg-пакета:
 // наш форк ставится поверх апстримного пакета, и «0.8.2-1» ничего не
 // говорит о ревизии. Порядок: живой GET /api/v1/version (форк rev5+),

@@ -203,6 +203,9 @@ func (s *Store) createPool(name string, settings PoolSettings, freeConfig *wgcon
 	if !ValidProbeTarget(settings.WithDefaults().ProbeHost) {
 		return Pool{}, fmt.Errorf("цель пробы должна быть публичным IPv4-адресом или http(s)-ссылкой, получено: %q", settings.ProbeHost)
 	}
+	if !ValidIPv6ProbeConfig(settings.ProbeV6) {
+		return Pool{}, fmt.Errorf("IPv6-проба должна использовать публичный IPv6-адрес и ICMP")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, p := range s.root.Pools {
@@ -260,6 +263,9 @@ func (s *Store) createPool(name string, settings PoolSettings, freeConfig *wgcon
 func (s *Store) UpdatePool(name string, settings PoolSettings) error {
 	if !ValidProbeTarget(settings.WithDefaults().ProbeHost) {
 		return fmt.Errorf("цель пробы должна быть публичным IPv4-адресом или http(s)-ссылкой, получено: %q", settings.ProbeHost)
+	}
+	if !ValidIPv6ProbeConfig(settings.ProbeV6) {
+		return fmt.Errorf("IPv6-проба должна использовать публичный IPv6-адрес и ICMP")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

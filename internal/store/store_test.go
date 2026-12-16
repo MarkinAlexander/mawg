@@ -280,6 +280,46 @@ func TestProbeConfigs(t *testing.T) {
 	}
 }
 
+func TestIPv6ProbeConfigIsIndependentFromIPv4(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceMode("nwg7", IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	v4 := &ProbeConfig{Type: ProbeTypeICMP, Target: "1.1.1.1"}
+	if err := st.SetIfaceProbe("nwg7", v4); err != nil {
+		t.Fatal(err)
+	}
+	v6 := &ProbeConfig{Target: "2606:4700:4700::1111", MaxRTTms: 450}
+	if err := st.SetIfaceProbeV6("nwg7", v6); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.IfaceProbe("nwg7"); got == nil || got.Target != v4.Target {
+		t.Fatalf("IPv4 probe was replaced: %+v", got)
+	}
+	if got := st.IfaceProbeV6("nwg7"); got == nil || got.Target != v6.Target || got.Type != ProbeTypeICMP || got.MaxRTTms != 450 {
+		t.Fatalf("IPv6 probe was not normalized/stored: %+v", got)
+	}
+	probed := st.ProbedExternals()
+	if len(probed) != 1 || probed[0] != "nwg7" {
+		t.Fatalf("external probe scheduler missed IPv6-only configuration: %v", probed)
+	}
+	if err := st.SetIfaceProbeV6("nwg7", nil); err != nil {
+		t.Fatal(err)
+	}
+	if st.IfaceProbeV6("nwg7") != nil {
+		t.Fatal("IPv6 probe was not cleared")
+	}
+	if err := st.SetIfaceProbeV6("nwg7", &ProbeConfig{Type: ProbeTypeICMP, Target: "1.1.1.1"}); err == nil {
+		t.Fatal("IPv4 target must be rejected for the IPv6 probe")
+	}
+	if err := st.SetIfaceProbeV6("nwg7", &ProbeConfig{Type: ProbeTypeHTTP, Target: "2606:4700:4700::1111"}); err == nil {
+		t.Fatal("HTTP type must be rejected for the IPv6 probe")
+	}
+}
+
 // hwid установки для подписок с лимитом устройств (Remnawave): свой
 // стабильный, ручной приоритетнее, очистка ручного не ротирует свой.
 func TestSubDeviceID(t *testing.T) {
