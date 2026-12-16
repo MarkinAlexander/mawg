@@ -45,5 +45,22 @@ func ValidIPv6ProbeTarget(target string) bool {
 }
 
 func ValidIPv6ProbeConfig(probe *ProbeConfig) bool {
-	return probe == nil || ((probe.Type == "" || probe.Type == ProbeTypeICMP) && ValidIPv6ProbeTarget(probe.Target))
+	if probe == nil {
+		return true
+	}
+	// Слово владельца 16.12.2026: v6-проба - либо Ping IPv6 (публичный
+	// глобальный адрес), либо HTTP-сайт по IPv6 (резолв только AAAA на
+	// стороне пробы); v4-literal в http-цели не принимаем - такая проба
+	// зелёная и без рабочего v6.
+	if probe.Type == ProbeTypeHTTP || IsHTTPProbe(probe.Target) {
+		u, err := url.Parse(probe.Target)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return false
+		}
+		if ip := net.ParseIP(u.Hostname()); ip != nil && ip.To4() != nil {
+			return false
+		}
+		return true
+	}
+	return (probe.Type == "" || probe.Type == ProbeTypeICMP) && ValidIPv6ProbeTarget(probe.Target)
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"mawg/internal/platform"
 	"mawg/internal/store"
 	"mawg/internal/wgconf"
 )
@@ -215,5 +216,33 @@ func TestLanSubnets(t *testing.T) {
 	out, err = lanSubnets(cannedCommand("", "4: eth0    inet 192.168.1.1/24 brd 192.168.1.255 scope global eth0\n", ""))
 	if err != nil || len(out) != 1 || out[0].Iface != "eth0" {
 		t.Fatalf("фолбэк без мостов: %v %+v", err, out)
+	}
+}
+
+// route6-пин v6-цели пробы (живой кейс owrt 16.12.2026: без пина
+// ping -6 падал «Network unreachable» при живом туннеле WARP)
+func TestProbeRouteV6(t *testing.T) {
+	v6cfg := wgconf.Config{Addresses: []string{"172.16.0.2/32", "2606:4700:110::1/128"}}
+	v4cfg := wgconf.Config{Addresses: []string{"172.16.0.2/32"}}
+
+	// конфиг с v6 и незаданной целью - авто-цель
+	got := probeRouteV6(store.Pool{}, v6cfg, "warp")
+	if len(got) != 3 || !strings.Contains(got[2], platform.DefaultProbeV6Target) || !strings.Contains(got[1], "'warp'") {
+		t.Fatalf("auto target pin: %v", got)
+	}
+	// заданный literal v6 приоритетнее авто
+	p := store.Pool{Settings: store.PoolSettings{ProbeV6: &store.ProbeConfig{Type: "icmp", Target: "2001:4860:4860::8888"}}}
+	got = probeRouteV6(p, v6cfg, "warp")
+	if len(got) != 3 || !strings.Contains(got[2], "2001:4860:4860::8888") {
+		t.Fatalf("explicit target pin: %v", got)
+	}
+	// http-цель не пинится (AAAA динамический)
+	p.Settings.ProbeV6.Target = "http://www.google.com/"
+	if got = probeRouteV6(p, v6cfg, "warp"); got != nil {
+		t.Fatalf("http target must not pin: %v", got)
+	}
+	// туннель без v6 - пина нет
+	if got = probeRouteV6(store.Pool{}, v4cfg, "warp"); got != nil {
+		t.Fatalf("v4-only config must not pin: %v", got)
 	}
 }

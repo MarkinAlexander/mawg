@@ -7,6 +7,14 @@ export const PROBE_DEFAULTS: Record<string, string> = {
   icmp: '1.1.1.1',
 };
 
+// дефолты отдельной IPv6-пробы (слово владельца 16.12.2026: цель - либо
+// айпишник, либо сайт по AAAA; icmp-дефолт - anycast-DNS Cloudflare,
+// отвечает по v6 из любой сети, тот же адрес - авто-цель бэкенда)
+export const PROBE_V6_DEFAULTS: Record<string, string> = {
+  http: 'http://www.google.com/',
+  icmp: '2606:4700:4700::1111',
+};
+
 export function probeTypeOf(target: string): 'http' | 'icmp' {
   return /^https?:\/\//.test(target) ? 'http' : 'icmp';
 }

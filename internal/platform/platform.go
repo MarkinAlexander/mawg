@@ -19,6 +19,11 @@ func PingArgs(device, target string) []string {
 	return args
 }
 
+// DefaultProbeV6Target - авто-цель проверки IPv6 (слово владельца
+// 16.12.2026): anycast-DNS Cloudflare отвечает ICMP по v6 из любой
+// сети. Используется авто-пробой ротатора и пином route6 на openwrt.
+const DefaultProbeV6Target = "2606:4700:4700::1111"
+
 func ParseIPv6Routes(output string) map[string][]netip.Prefix {
 	routes := map[string][]netip.Prefix{}
 	for _, line := range strings.Split(output, "\n") {

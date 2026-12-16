@@ -34,6 +34,17 @@ func bindToDevice(device string) func(string, string, syscall.RawConn) error {
 // по AAAA всегда падает, хотя curl выживает перебором семей). Ошибка
 // возвращается вызывающему: "нет ответа" без причины не diagnosable.
 func httpProbe(device, target string, timeout time.Duration) (ok bool, rttMs int, err error) {
+	return httpProbeAny(device, target, timeout, false)
+}
+
+// httpProbeV6: то же, но только AAAA-адреса цели (слово владельца
+// 16.12.2026: «либо сайт чтобы гнался по в6») - v4-перебор сделал бы
+// пробу зелёной на интерфейсе без рабочего v6.
+func httpProbeV6(device, target string, timeout time.Duration) (ok bool, rttMs int, err error) {
+	return httpProbeAny(device, target, timeout, true)
+}
+
+func httpProbeAny(device, target string, timeout time.Duration, v6only bool) (ok bool, rttMs int, err error) {
 	u, err := url.Parse(target)
 	if err != nil {
 		return false, 0, err
@@ -46,9 +57,22 @@ func httpProbe(device, target string, timeout time.Duration) (ok bool, rttMs int
 			port = "443"
 		}
 	}
-	addrs, err := safeAddrs(host, port)
+	all, err := safeAddrs(host, port)
 	if err != nil {
 		return false, 0, err
+	}
+	var addrs []string
+	if v6only {
+		for _, a := range all {
+			if h, _, err := net.SplitHostPort(a); err == nil && net.ParseIP(h).To4() == nil {
+				addrs = append(addrs, a)
+			}
+		}
+		if len(addrs) == 0 {
+			return false, 0, fmt.Errorf("у %s нет публичных AAAA-адресов", host)
+		}
+	} else {
+		addrs = all
 	}
 	dialer := &net.Dialer{Timeout: timeout, Control: bindToDevice(device)}
 	start := time.Now()

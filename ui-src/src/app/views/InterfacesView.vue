@@ -11,7 +11,7 @@ import { useIfaces } from '../../stores/ifaces'
 import { usePools } from '../../stores/status'
 import { useToast } from '../../stores/toast'
 import type { BundleView, IfaceInfo, ProbeConfig } from '../../api/types'
-import { PROBE_DEFAULTS, ipv6BadgeOf, probeBadgeOf, probeTypeOf, targetOnTypeChange } from './ifacesLogic'
+import { PROBE_DEFAULTS, PROBE_V6_DEFAULTS, ipv6BadgeOf, probeBadgeOf, probeTypeOf, targetOnTypeChange } from './ifacesLogic'
 import { poolProbeBadge } from './ifacesLogic'
 import { agoText } from './poolsLogic'
 import { HEALTH_SOURCE_OPTIONS, memberBadge, useBundleRulesForm } from './bundlesLogic'
@@ -156,6 +156,7 @@ const dlg = ref<{
   device: string
   type: string
   target: string
+  probeV6Type: string
   probeV6Target: string
   rttOn: boolean
   rtt: string
@@ -166,6 +167,10 @@ const probeTypeOptions: UiSelectOption[] = [
   { value: 'http', label: 'HTTP-страница 204' },
   { value: 'icmp', label: 'Ping IP' },
 ];
+const probeV6TypeOptions: UiSelectOption[] = [
+  { value: 'icmp', label: 'Ping IPv6' },
+  { value: 'http', label: 'HTTP-сайт (IPv6)' },
+];
 const wanTypeOptions: UiSelectOption[] = [
   { value: 'http', label: 'HTTP-страница (код 204)' },
   { value: 'icmp', label: 'Ping IP' },
@@ -174,12 +179,15 @@ const wanTypeOptions: UiSelectOption[] = [
 function openProbeDlg(it: IfaceInfo): void {
   const p: Partial<ProbeConfig> = it.probe || {};
   const ptype = p.type || probeTypeOf(p.target || '') || 'http';
+  const p6: Partial<ProbeConfig> = it.probeV6 || {};
+  const p6type = p6.type || probeTypeOf(p6.target || '') || 'icmp';
   dlg.value = {
     open: true,
     device: it.device,
     type: ptype,
     target: p.target || PROBE_DEFAULTS[ptype] || '',
-    probeV6Target: it.probeV6?.target || '',
+    probeV6Type: p6type,
+    probeV6Target: p6.target || '',
     rttOn: (p.maxRttMs || 0) > 0,
     rtt: String((p.maxRttMs || 0) > 0 ? p.maxRttMs : 300),
     saving: false,
@@ -233,6 +241,18 @@ async function removeProbe(): Promise<void> {
   }
 }
 
+// смена типа v6-пробы: как у v4 - дефолт своего типа меняется на дефолт
+// нового, пользовательская цель остаётся
+function onProbeV6TypeChange(t: string): void {
+  if (!dlg.value) return;
+  dlg.value.probeV6Type = t;
+  const cur = dlg.value.probeV6Target.trim();
+  const curType = probeTypeOf(cur);
+  if (!cur || cur === PROBE_V6_DEFAULTS[curType]) {
+    dlg.value.probeV6Target = PROBE_V6_DEFAULTS[t] || '';
+  }
+}
+
 async function saveProbeV6(): Promise<void> {
   const d = dlg.value;
   if (!d) return;
@@ -243,7 +263,7 @@ async function saveProbeV6(): Promise<void> {
   }
   d.saving = true;
   try {
-    await ifaces.setProbeV6(d.device, { type: 'icmp', target });
+    await ifaces.setProbeV6(d.device, { type: d.probeV6Type, target });
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
   } finally {
@@ -678,12 +698,18 @@ async function saveWan(): Promise<void> {
         :disabled="!dlg.rttOn"
       />
       <div class="sect">Отдельная IPv6-проба</div>
+      <UiSelect
+        :model-value="dlg.probeV6Type"
+        :options="probeV6TypeOptions"
+        label="Тип IPv6-пробы"
+        @update:model-value="onProbeV6TypeChange"
+      />
       <UiInput
         v-model="dlg.probeV6Target"
-        label="IPv6-цель (ICMP)"
-        placeholder="2606:4700:4700::1111"
+        :label="dlg.probeV6Type === 'http' ? 'Сайт (резолв по AAAA)' : 'IPv6-адрес (ICMP)'"
+        :placeholder="dlg.probeV6Type === 'http' ? 'http://www.google.com/' : '2606:4700:4700::1111'"
       />
-      <UiHint text="IPv6 проверяется отдельно и не заменяет IPv4-пробу. Недоступность IPv6 не меняет общую оценку пула и не запускает его ротацию." />
+      <UiHint text="IPv6 проверяется отдельно и не заменяет IPv4-пробу. Недоступность IPv6 не меняет общую оценку пула и не запускает его ротацию. Пустое поле = авто-проверка anycast-DNS Cloudflare по ICMP." />
       <div class="hrow">
         <UiButton
           :disabled="dlg?.saving"

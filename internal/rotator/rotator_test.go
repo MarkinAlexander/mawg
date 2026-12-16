@@ -716,10 +716,17 @@ func TestDeviceIPv6StatusDistinguishesRouteAndProbeStates(t *testing.T) {
 	if got := e.DeviceIPv6Status("tun9"); got != IPv6StatusNotConfigured {
 		t.Fatalf("without IPv6 routes status = %q", got)
 	}
+	// маршруты есть, цель не задана: работает авто-цель (слово владельца
+	// 16.12.2026); узкий маршрут её не покрывает - no_route
 	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("2001:4860::/32 dev tun9")
 	e.invalidateIPv6Routes()
-	if got := e.DeviceIPv6Status("tun9"); got != "probe_not_configured" {
-		t.Fatalf("configured route without IPv6 probe status = %q", got)
+	if got := e.DeviceIPv6Status("tun9"); got != IPv6StatusNoRoute {
+		t.Fatalf("route not covering auto target status = %q", got)
+	}
+	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("::/0 dev tun9")
+	e.invalidateIPv6Routes()
+	if got := e.DeviceIPv6Status("tun9"); got != IPv6StatusNotChecked {
+		t.Fatalf("auto probe without a result status = %q", got)
 	}
 	probe := &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "2001:4860:4860::8844"}
 	if err := st.SetIfaceProbeV6("tun9", probe); err != nil {
@@ -732,6 +739,8 @@ func TestDeviceIPv6StatusDistinguishesRouteAndProbeStates(t *testing.T) {
 	if err := st.SetIfaceProbeV6("tun9", probe); err != nil {
 		t.Fatal(err)
 	}
+	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("2001:4860::/32 dev tun9")
+	e.invalidateIPv6Routes()
 	if got := e.DeviceIPv6Status("tun9"); got != IPv6StatusNoRoute {
 		t.Fatalf("probe outside configured prefix status = %q", got)
 	}

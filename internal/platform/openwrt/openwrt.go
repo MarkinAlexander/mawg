@@ -301,6 +301,7 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 		batch = append(batch, "set "+peerRef+"persistent_keepalive='"+strconv.Itoa(keepalive)+"'")
 	}
 	batch = append(batch, probeRoute(pool.Settings.ProbeHost, name)...)
+	batch = append(batch, probeRouteV6(pool, cfg, name)...)
 	script := "uci -q batch <<'EOF'\n" + strings.Join(batch, "\n") + "\ncommit network\nEOF"
 	if out, err := runShell(script); err != nil {
 		return fmt.Errorf("uci: %v: %s", err, out)
@@ -321,6 +322,14 @@ n=$(uci show network 2>/dev/null | grep -c '=route$'); i=0
 while [ "$i" -lt "$n" ]; do
   if [ "$(uci -q get network.@route[$i].interface 2>/dev/null)" = "` + name + `" ]; then
     uci -q delete network.@route[$i]; n=$((n-1))
+  else
+    i=$((i+1))
+  fi
+done
+n=$(uci show network 2>/dev/null | grep -c '=route6$'); i=0
+while [ "$i" -lt "$n" ]; do
+  if [ "$(uci -q get network.@route6[$i].interface 2>/dev/null)" = "` + name + `" ]; then
+    uci -q delete network.@route6[$i]; n=$((n-1))
   else
     i=$((i+1))
   fi
@@ -355,6 +364,44 @@ func probeRoute(probeHost, name string) []string {
 		"set network.@route[-1].interface='" + name + "'",
 		"set network.@route[-1].target='" + probeHost + "'",
 		"set network.@route[-1].netmask='255.255.255.255'",
+	}
+}
+
+// probeRouteV6 - пин маршрута v6-цели пробы (аналог v4-пина 1.1.1.1/32):
+// route_allowed_ip='0' не создаёт ядровых маршрутов из AllowedIPs, и без
+// пина ping -6 падает «Network unreachable» ещё до туннеля - v6 WARP при
+// живом туннеле выглядел «недоступным» (живой кейс owrt 16.12.2026).
+// Только для конфигов с v6-адресом; цель - заданный literal IPv6 или
+// авто-цель; http-цель не пинится (AAAA динамический, ей нужен ::/0 или
+// свой маршрут - осознанное ограничение).
+func probeRouteV6(pool store.Pool, cfg wgconf.Config, name string) []string {
+	hasV6 := false
+	for _, a := range cfg.Addresses {
+		if strings.Contains(a, ":") {
+			hasV6 = true
+			break
+		}
+	}
+	if !hasV6 {
+		return nil
+	}
+	target := ""
+	if p := pool.Settings.ProbeV6; p != nil {
+		ip := net.ParseIP(p.Target)
+		if ip == nil || ip.To4() != nil {
+			// явно заданная http-цель: пин не нужен и невозможен (AAAA
+			// динамический) - осознанное ограничение
+			return nil
+		}
+		target = p.Target
+	}
+	if target == "" {
+		target = platform.DefaultProbeV6Target
+	}
+	return []string{
+		"add network route6",
+		"set network.@route6[-1].interface='" + name + "'",
+		"set network.@route6[-1].target='" + target + "'",
 	}
 }
 

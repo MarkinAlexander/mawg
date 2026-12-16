@@ -226,12 +226,17 @@ func parseIPv6ProbeBody(r *http.Request) (*store.ProbeConfig, error) {
 	if req.Target == "" {
 		return nil, nil
 	}
-	if !store.ValidIPv6ProbeConfig(&req) {
-		return nil, fmt.Errorf("IPv6-проба должна использовать публичный IPv6-адрес и ICMP")
+	// тип выводится из цели: http(s)-адрес - сайт по AAAA (слово владельца
+	// 16.12.2026 «либо сайт чтобы гнался по в6»), иначе - ICMP по адресу
+	if store.IsHTTPProbe(req.Target) {
+		req.Type = store.ProbeTypeHTTP
+	} else {
+		req.Type = store.ProbeTypeICMP
 	}
-	norm := req
-	norm.Type = store.ProbeTypeICMP
-	return &norm, nil
+	if !store.ValidIPv6ProbeConfig(&req) {
+		return nil, fmt.Errorf("IPv6-проба: публичный IPv6-адрес для ping либо http(s)-сайт (резолв по AAAA)")
+	}
+	return &req, nil
 }
 
 func (s *Server) setIfaceProbe(w http.ResponseWriter, r *http.Request) {
