@@ -398,7 +398,11 @@ func (s *Server) warpGenerate(w http.ResponseWriter, r *http.Request) {
 	added, _, err := s.store.AddConfigs(name, ncs)
 	if err != nil {
 		if !addMode {
-			_ = s.store.DeletePool(name)
+			// engine, а не голый стор: без Destroy uci-секция и интерфейс
+			// с адресом 172.16.0.2 остаются висеть после каждой неудачной
+			// генерации и накапливаются (коллизии адресов, релоады;
+			// живой кейс owrt 16.12.2026 - хвосты warp_2..warp_6)
+			_ = s.engine.DeletePool(name)
 		}
 		writeErr(w, err)
 		return
@@ -444,8 +448,10 @@ func (s *Server) warpGenerate(w http.ResponseWriter, r *http.Request) {
 	kept := okCount
 	switch {
 	case !addMode && kept == 0:
-		// новый пул без единого рабочего конфига не оставляем
-		_ = s.store.DeletePool(name)
+		// новый пул без единого рабочего конфига не оставляем; engine -
+		// с Destroy интерфейса, иначе секция-хвост от каждой неудачной
+		// генерации накапливается (см. выше)
+		_ = s.engine.DeletePool(name)
 		warnings = append(warnings, "ни один конфиг не прошёл живую проверку - все удалены, пул не создан")
 		s.store.LogEvent("warp", "applied", fmt.Sprintf("генератор WARP: %d конфигов не прошли проверку - пул не создан", added))
 		writeJSON(w, http.StatusOK, warpPlan{Added: 0, Results: results, Warnings: warnings})
