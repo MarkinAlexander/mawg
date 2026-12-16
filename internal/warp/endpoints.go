@@ -12,11 +12,16 @@ import (
 )
 
 // Эндпоинты данных WARP. Объединение проверенных источников:
-//  - LxBox (app/assets/warp_endpoints.json): почти любой адрес блоков
-//    ниже на любом порту - живой anycast WARP, DPI режет прежде всего
-//    engage...:2408;
-//  - warp-generator (script.js generateRandomEndpoint): /24-префиксы
-//    8.x с случайным октетом 1-10 и полный пул портов.
+//  - LxBox (app/assets/warp_endpoints.json, актуализация 16.12.2026):
+//    порты разделены на основные и ports_extra («§132: достоверны только
+//    2408/500/1701/4500»); подсети v4_cidr = наши блоки + 162.159.193/24
+//    (последний живой пробой отвергнут: обычная регистрация там не
+//    отвечает, слово владельца от 10.2026 подтверждено);
+//  - warp-generator (script.js): /24-префиксы 8.x с октетом хоста 1-10
+//    (проба 16.12: хост >10 в 8.x мёртв, в 162.159.195 - жив полный
+//    диапазон);
+//  - warp-awg-gen: DNS-резолв engage + mfi/mpl.tribukvy.ltd как источник
+//    живых IP (у нас живость решает проба при генерации).
 // Слово владельца: порты и адреса - любые в рамках того, что есть у
 // warp-generator и LxBox; каждый конфиг после создания проверяется
 // живьём, нерабочие пары видны честно.
@@ -47,10 +52,19 @@ var shortPrefixes = []string{
 // DomainEndpoint - штатное доменное имя эндпоинта из ответа регистрации.
 const DomainEndpoint = "engage.cloudflareclient.com"
 
-// Ports - основные порты (LxBox ports) + ports_extra (проверенные
-// дополнительные порты anycast).
+// Ports - основные порты WARP (LxBox «ports», §132: достоверны только
+// они). Живые пробы owrt 16.12.2026: на экзотических портах из старого
+// единого списка Cloudflare больше не отвечает почти нигде (16/16
+// случайных пар умерли, 2408/500/1701/4500 - живут). Основная доля
+// генерации берётся отсюда.
 var Ports = []int{
 	2408, 500, 1701, 4500,
+}
+
+// PortsExtra - экзотические порты (LxBox ports_extra, warp-awg-gen
+// warpPorts): живы редкими нодами, но дают разнообразие против
+// прижатия провайдером конкретного порта.
+var PortsExtra = []int{
 	854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942,
 	943, 945, 946, 955, 968, 987, 988, 1002, 1010, 1014, 1018, 1070, 1074,
 	1180, 1387, 1843, 2371, 2506, 3138, 3476, 3581, 3854, 4177, 4198, 4233,
@@ -77,11 +91,14 @@ func randInt(n int) int {
 	return int(v.Int64())
 }
 
-// randomHost - случайный адрес: блок anycast (любой IP внутри, кроме
-// адреса сети и броадкаста) или /24-префикс warp-generator (октет 1-10,
-// как на сайте).
+// randomHost - случайный адрес, подсети пополам для разнообразия:
+//  - anycast-блок 162.159/188.114, хост по всему диапазону (живая проба:
+//    162.159.195.10 отвечает; 188.114 ноды встречаются мёртвые - проба
+//    при генерации отфильтрует);
+//  - /24-префикс warp-generator, октет хоста строго 1-10 (проба 16.12:
+//    8.34.70.50 мёртв при живых .1-.10 - расширять диапазон нельзя).
 func randomHost() string {
-	if randInt(len(V4Blocks)+len(shortPrefixes)) < len(V4Blocks) {
+	if randInt(2) == 0 {
 		_, ipnet, err := net.ParseCIDR(V4Blocks[randInt(len(V4Blocks))])
 		if err == nil {
 			ones, bits := ipnet.Mask.Size()
@@ -97,8 +114,17 @@ func randomHost() string {
 	return shortPrefixes[randInt(len(shortPrefixes))] + "." + strconv.Itoa(1+randInt(10))
 }
 
+// randomPort - 4 из 5 основной порт (живость), 1 из 5 - экзотика из
+// PortsExtra (разнообразие против прижатия конкретного порта).
+func randomPort() int {
+	if randInt(5) < 4 {
+		return Ports[randInt(len(Ports))]
+	}
+	return PortsExtra[randInt(len(PortsExtra))]
+}
+
 func RandomEndpoint() string {
-	return randomHost() + ":" + strconv.Itoa(Ports[randInt(len(Ports))])
+	return randomHost() + ":" + strconv.Itoa(randomPort())
 }
 
 // RandomPairs - n РАЗЛИЧНЫХ пар «адрес:порт» (слово владельца: из
@@ -111,7 +137,7 @@ func RandomPairs(n int, avoid map[string]bool) ([]string, error) {
 	for e := range avoid {
 		seen[e] = true
 	}
-	combos := (len(V4Blocks)*1020 + len(shortPrefixes)*10) * len(Ports) // оценка, коллизии редки
+	combos := (len(V4Blocks)*1020 + len(shortPrefixes)*10) * (len(Ports) + len(PortsExtra)) // оценка, коллизии редки
 	if n > combos {
 		return nil, fmt.Errorf("слишком много конфигов для пула различных эндпоинтов: %d", n)
 	}

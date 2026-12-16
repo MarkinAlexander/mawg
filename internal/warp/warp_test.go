@@ -391,8 +391,20 @@ func TestParsePresetsEndpoint(t *testing.T) {
 			t.Errorf("пресет %s не из варповых сетей", p)
 		}
 	}
-	if len(Ports) < 50 {
-		t.Errorf("пул портов подозрительно мал: %d", len(Ports))
+	if len(Ports) < 4 {
+		t.Errorf("пул основных портов подозрительно мал: %d", len(Ports))
+	}
+	if len(PortsExtra) < 50 {
+		t.Errorf("пул экзотических портов подозрительно мал: %d", len(PortsExtra))
+	}
+	main := map[int]bool{}
+	for _, p := range Ports {
+		main[p] = true
+	}
+	for _, p := range PortsExtra {
+		if main[p] {
+			t.Errorf("порт %d дублируется в основных и экзотических", p)
+		}
 	}
 	fmtForce := fmt.Sprintf("%d", Ports[0])
 	if fmtForce == "" {
