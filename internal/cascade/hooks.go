@@ -15,6 +15,18 @@ func (m *Manager) chainName(groupID string) string {
 	return "MT_" + groupID
 }
 
+// forkSharedOutputChain - общая OUTPUT-цепочка форка (rev27, PR mt#2):
+// групповые OUTPUT-джампы переехали ВНУТРЬ неё, а в builtin OUTPUT живёт
+// один прыжок -j MT_OUTPUT. Это топология форка, а не протухший хук:
+// снос прыжка свипом ронял bulk-PUT (500), рестарт MT застревал на
+// CHAIN_DEL busy и OUTPUT-классификация форка умирала до ручного
+// вмешательства (живая проверка owrt 0.62, 16.12.2026). Каскадные хуки
+// mawg остаются в builtin OUTPUT ПОСЛЕ -j MT_OUTPUT: форк ставит свой
+// прыжок в позицию 1, группы с терминальным ACCEPT получают приоритет -
+// сознательно принято при адаптации, увод хуков внутрь MT_OUTPUT бьётся
+// с дрейф-детектором форка на localOnly-группах.
+const forkSharedOutputChain = "MT_OUTPUT"
+
 func (m *Manager) ipt(args ...string) (string, error) {
 	if m.iptRun != nil {
 		return m.iptRun(args...)
@@ -95,6 +107,8 @@ func (m *Manager) endMutate() {
 }
 
 // outputMTJumps - какие MT_-цепочки сейчас прыгаются из mangle OUTPUT.
+// Прыжок -j MT_OUTPUT (общая цепочка форка, rev27+) пропускаем: это не
+// хук группы и не мусор.
 func (m *Manager) outputMTJumps() []string {
 	out, err := m.ipt("-t", "mangle", "-S", "OUTPUT")
 	if err != nil {
@@ -107,7 +121,7 @@ func (m *Manager) outputMTJumps() []string {
 			continue
 		}
 		for _, f := range strings.Fields(ln) {
-			if strings.HasPrefix(f, "MT_") {
+			if strings.HasPrefix(f, "MT_") && f != forkSharedOutputChain {
 				refs = append(refs, f)
 			}
 		}

@@ -222,6 +222,38 @@ func TestSyncGroupSourcesSweepsHook(t *testing.T) {
 	}
 }
 
+// rev27 (PR mt#2): в builtin OUTPUT живёт прыжок -j MT_OUTPUT - вход в
+// общую цепочку форка с групповыми OUTPUT-джампами. Свип обязан снять свои
+// и протухшие хуки, но НЕ трогать его: снос ронял bulk-PUT (500) и умирание
+// OUTPUT-классификации форка (живая проверка owrt 0.62, 16.12.2026).
+func TestSweepKeepsForkSharedOutputChain(t *testing.T) {
+	m, f := sweepFixture(t)
+	f.output = []string{forkSharedOutputChain, "MT_g1", "MT_g2", "MT_stale"}
+
+	stuck := m.sweepOutputHooks()
+	if len(stuck) != 0 {
+		t.Fatalf("MT_OUTPUT не должен попадать в stuck: %v", stuck)
+	}
+	if contains(f.deletions, forkSharedOutputChain) {
+		t.Fatalf("свип снёс -j %s: deletions=%v", forkSharedOutputChain, f.deletions)
+	}
+	got := f.snapshot()
+	if len(got) != 1 || got[0] != forkSharedOutputChain {
+		t.Fatalf("после свипа должен остаться только -j MT_OUTPUT: %v", got)
+	}
+
+	// полный цикл окна мутации: хуки вернулись, прыжок форка не тронут
+	m.BeforeMutate(func([]magitrickle.Group) bool { return false })
+	m.AfterMutate()
+	got = f.snapshot()
+	if !contains(got, forkSharedOutputChain) || contains(f.deletions, forkSharedOutputChain) {
+		t.Fatalf("после BeforeMutate/AfterMutate прыжок форка не уцелел: %v deletions=%v", got, f.deletions)
+	}
+	if !contains(got, "MT_g1") || !contains(got, "MT_g2") {
+		t.Fatalf("каскадные хуки не вернулись после окна: %v", got)
+	}
+}
+
 func contains(list []string, v string) bool {
 	for _, s := range list {
 		if s == v {
