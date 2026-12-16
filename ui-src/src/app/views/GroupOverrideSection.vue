@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { api } from '../../api/client';
-import { UiBadge, UiButton, UiCheckbox, UiHelp, UiHint, UiInput, UiSwitch, UiTextarea } from '../../components/ui';
+import { UiBadge, UiButton, UiHelp, UiHint, UiIcon, UiInput, UiSwitch, UiTextarea } from '../../components/ui';
 import { useToast } from '../../stores/toast';
 import { useConfirm } from '../../stores/confirm';
 import { useGroups } from '../../stores/groups';
@@ -30,6 +30,9 @@ const enabled = ref(false);
 // черновик правил: текстовые поля редактируются, в payload уходят
 // разобранные sources (порядок правил значим - порядок строк = приоритет)
 const drafts = ref<OverrideRuleView[]>([]);
+// при открытии окна список правил свёрнут (слово владельца 17.12.2026):
+// состояние видно счётчиками в заголовке, разворачивание - по клику
+const collapsed = ref(true);
 const showImport = ref(false);
 const importText = ref('');
 const busy = ref(false);
@@ -70,6 +73,32 @@ const ipv6Warning = computed(() => {
   }
 });
 
+// грязь-гейт «Применить» (слово владельца 17.12.2026): база - полезная
+// нагрузка PUT, снятая с сервера при открытии; пустая база = конфиг ещё
+// не загружен, кнопку не зажигать. Подсети покрытия зажигают тоже - их
+// применяет тот же «Применить»
+const baseline = ref('');
+function overridePayload(): { enabled: boolean; rules: { on: boolean; sources: string[]; target: string }[] } {
+  return {
+    enabled: enabled.value,
+    rules: drafts.value
+      .filter((d) => d.sourcesText.trim() || d.targetText.trim())
+      .map((d) => ({
+        on: d.on,
+        sources: splitIps(d.sourcesText),
+        target: d.targetText.trim(),
+      })),
+  };
+}
+const dirty = computed(() =>
+  baseline.value !== '' && (pendingCoverage.value.length > 0 || JSON.stringify(overridePayload()) !== baseline.value));
+const rulesOnCnt = computed(() => drafts.value.filter((d) => d.on).length);
+const rulesSummary = computed(() => {
+  const total = drafts.value.length;
+  if (!total) return 'правил нет';
+  return `${total} всего · включено ${rulesOnCnt.value} · выключено ${total - rulesOnCnt.value}`;
+});
+
 watch(
   () => props.open,
   async (v) => {
@@ -77,6 +106,8 @@ watch(
     showImport.value = false;
     importText.value = '';
     await reload();
+    // пустой список разворачиваем сразу - нечего сворачивать, сразу видны кнопки
+    collapsed.value = drafts.value.length > 0;
   },
 );
 
@@ -184,6 +215,10 @@ async function reload(): Promise<void> {
       sourcesText: (r.sources || []).join(', '),
       targetText: r.target || '',
     }));
+    baseline.value = JSON.stringify({
+      enabled: enabled.value,
+      rules: rules.map((r) => ({ on: r.on !== false, sources: r.sources || [], target: r.target || '' })),
+    });
     await reloadRelay();
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
@@ -204,23 +239,16 @@ async function reloadRelay(): Promise<void> {
   }
 }
 async function save(): Promise<void> {
-  if (busy.value) return;
+  if (busy.value || !dirty.value) return;
   busy.value = true;
   try {
-    const rules = drafts.value
-      .filter((d) => d.sourcesText.trim() || d.targetText.trim())
-      .map((d) => ({
-        on: d.on,
-        sources: splitIps(d.sourcesText),
-        target: d.targetText.trim(),
-      }));
+    const payload = overridePayload();
     const r = await api<{ saved: boolean; draft?: MtDraft; addedGroupSubnets?: number }>(
       'PUT',
       `/mt/groups/${encodeURIComponent(props.groupId)}/override`,
       {
-        enabled: enabled.value,
-        rules,
-        ...(enabled.value && pendingCoverage.value.length ? { addGroupSubnets: pendingCoverage.value } : {}),
+        ...payload,
+        ...(payload.enabled && pendingCoverage.value.length ? { addGroupSubnets: pendingCoverage.value } : {}),
       },
     );
     if (r.draft) groupsState.draft = r.draft;
@@ -257,90 +285,115 @@ async function save(): Promise<void> {
     />
   </div>
   <template v-if="enabled">
-    <div
-      v-for="(d, i) in drafts"
-      :key="i"
-      class="rule"
+    <details
+      class="rulesbox"
+      :open="!collapsed"
     >
-      <div class="rhead">
-        <UiCheckbox
-          v-model="d.on"
-          label="активно"
+      <summary @click.prevent="collapsed = !collapsed">
+        правила: {{ rulesSummary }}
+      </summary>
+      <div
+        v-for="(d, i) in drafts"
+        :key="i"
+        class="rule"
+        :class="{ dimmed: !d.on }"
+      >
+        <div class="rhead">
+          <span class="rnum">{{ i + 1 }}</span>
+          <UiBadge
+            :text="d.on ? 'активно' : 'выключено'"
+            :variant="d.on ? 'ok' : 'muted'"
+          />
+          <span class="ract">
+            <UiButton
+              variant="icon"
+              :disabled="i === 0"
+              tooltip="выше (выше приоритет)"
+              @click="moveDraft(i, -1)"
+            >
+              <UiIcon name="chevron-up" />
+            </UiButton>
+            <UiButton
+              variant="icon"
+              :disabled="i === drafts.length - 1"
+              tooltip="ниже"
+              @click="moveDraft(i, 1)"
+            >
+              <UiIcon name="chevron-down" />
+            </UiButton>
+            <UiSwitch
+              v-model="d.on"
+              :tooltip="d.on ? 'выключить правило' : 'включить правило'"
+            />
+            <UiButton
+              variant="icon"
+              danger-icon
+              tooltip="удалить правило"
+              @click="removeDraft(i)"
+            >
+              <UiIcon name="trash" />
+            </UiButton>
+          </span>
+        </div>
+        <UiInput
+          v-model="d.sourcesText"
+          bare
+          placeholder="источники: IP или подсеть через запятую, например 149.154.167.0/24"
         />
-        <span class="rnum">{{ i + 1 }}</span>
-        <UiButton
-          variant="icon"
-          :disabled="i === 0"
-          title="выше (выше приоритет)"
-          @click="moveDraft(i, -1)"
-        >
-          ↑
-        </UiButton>
-        <UiButton
-          variant="icon"
-          :disabled="i === drafts.length - 1"
-          title="ниже"
-          @click="moveDraft(i, 1)"
-        >
-          ↓
-        </UiButton>
-        <UiButton
-          variant="icon"
-          title="удалить правило"
-          @click="removeDraft(i)"
-        >
-          ✕
-        </UiButton>
+        <UiInput
+          v-model="d.targetText"
+          bare
+          placeholder="цель: IPv4 или IPv6 адрес назначения, например 2001:67c:4e8:f004::a"
+        />
       </div>
-      <UiInput
-        v-model="d.sourcesText"
-        bare
-        placeholder="источники: IP или подсеть через запятую, например 149.154.167.0/24"
-      />
-      <UiInput
-        v-model="d.targetText"
-        bare
-        placeholder="цель: IPv4 или IPv6 адрес назначения, например 2001:67c:4e8:f004::a"
-      />
-    </div>
-    <div class="hrow">
-      <UiButton @click="addDraft">
-        + правило
-      </UiButton>
-      <UiButton @click="applyTemplate">
-        шаблон Telegram IPv6
-      </UiButton>
-      <UiButton @click="showImport = !showImport">
-        импорт JSON
-      </UiButton>
-    </div>
-    <template v-if="showImport">
-      <UiTextarea
-        v-model="importText"
-        :rows="5"
-        mono
-        label="Правила sing-box (route-outbound/route-options): будут загружены в редактор; сохранение — по кнопке «Применить»"
-      />
       <div class="hrow">
-        <UiButton
-          :busy="busy"
-          @click="doImport"
-        >
-          Загрузить в редактор
+        <UiButton @click="addDraft">
+          + правило
+        </UiButton>
+        <UiButton @click="applyTemplate">
+          шаблон Telegram IPv6
+        </UiButton>
+        <UiButton @click="showImport = !showImport">
+          импорт JSON
         </UiButton>
       </div>
-    </template>
-    <UiHint
-      text="Порядок правил значим: первое подходящее активное правило побеждает. Шаблон загружает полный набор из 11 правил в начало в исходном порядке; остальные пользовательские правила сохраняются после него. Шаблон и JSON-импорт меняют только редактор и применяются по кнопке «Применить». Исходные адреса — IPv4 (подмена учитывает победившую группу и её источники)."
-    />
-    <UiHint
-      text="Для пользовательской таблицы IP Override каждый исходный адрес также должен входить в обычные включённые правила этой группы; иначе override не сработает. Источники других групп и их приоритеты не изменяются."
-    />
-    <div v-if="groupInterface" class="hrow">
+      <template v-if="showImport">
+        <UiTextarea
+          v-model="importText"
+          :rows="5"
+          mono
+          label="Правила sing-box (route-outbound/route-options): будут загружены в редактор; сохранение — по кнопке «Применить»"
+        />
+        <div class="hrow">
+          <UiButton
+            :busy="busy"
+            @click="doImport"
+          >
+            Загрузить в редактор
+          </UiButton>
+        </div>
+      </template>
+      <UiHint
+        text="Порядок правил значим: первое подходящее активное правило побеждает. Шаблон загружает полный набор из 11 правил в начало в исходном порядке; остальные пользовательские правила сохраняются после него. Шаблон и JSON-импорт меняют только редактор и применяются по кнопке «Применить». Исходные адреса — IPv4 (подмена учитывает победившую группу и её источники)."
+      />
+      <UiHint
+        text="Для пользовательской таблицы IP Override каждый исходный адрес также должен входить в обычные включённые правила этой группы; иначе override не сработает. Источники других групп и их приоритеты не изменяются."
+      />
+    </details>
+    <div
+      v-if="groupInterface"
+      class="hrow"
+    >
       <span>IPv6 интерфейса {{ groupInterface }}:</span>
-      <UiBadge :text="ipv6Badge.short" :variant="ipv6Badge.variant" />
+      <UiBadge
+        :text="ipv6Badge.short"
+        :variant="ipv6Badge.variant"
+      />
     </div>
-    <UiHint v-if="ipv6Warning" :text="ipv6Warning" />
+    <UiHint
+      v-if="ipv6Warning"
+      :text="ipv6Warning"
+    />
     <UiHint
       v-else-if="hasIPv6Targets && displayedIPv6Status === 'not_checked'"
       text="В таблице есть IPv6-цели, но IPv6-проба интерфейса ещё не проверена."
@@ -354,6 +407,8 @@ async function save(): Promise<void> {
     <UiButton
       variant="primary"
       :busy="busy"
+      :disabled="!dirty"
+      :tooltip="dirty ? undefined : 'нет изменений'"
       @click="save"
     >
       Применить
@@ -414,15 +469,31 @@ async function save(): Promise<void> {
   padding: 6px;
   margin-top: 6px;
 }
+/* выключенное правило чуть серым (паритет строк правил групп) */
+.rule.dimmed {
+  opacity: 0.45;
+}
 .rhead {
   display: flex;
-  gap: 4px;
+  gap: 6px;
   align-items: center;
 }
 .rnum {
   font-size: 12px;
   color: var(--dim);
-  margin-right: auto;
+}
+.ract {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  margin-left: auto;
+}
+.rulesbox summary {
+  cursor: pointer;
+  color: var(--dim);
+  font-size: 12px;
+  user-select: none;
+  margin: 8px 0 2px;
 }
 .status {
   display: flex;

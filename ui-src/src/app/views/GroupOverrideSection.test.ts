@@ -343,4 +343,125 @@ describe('GroupOverrideSection', () => {
     expect(w.text()).toContain('доступность выбранного интерфейса не удалось определить')
     w.unmount()
   })
+
+  it('зажимает «Применить» без изменений и отпускает после правки', async () => {
+    let put = 0
+    const fetchMock = vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+      if (url.endsWith('/override') && init?.method === 'PUT') {
+        put++
+        return new Response(JSON.stringify({ saved: true }), { status: 200 })
+      }
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({
+          enabled: true,
+          rules: [
+            { on: true, sources: ['1.2.3.4/32'], target: '::1' },
+            { on: false, sources: ['5.6.7.8/32'], target: '::2' },
+          ],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.findAll('input').some((i) => (i.element as HTMLInputElement).value === '1.2.3.4/32')).toBe(true))
+
+    const apply = w.findAll('button').find((b) => b.text() === 'Применить')!
+    expect(apply.attributes('disabled')).toBeDefined()
+    // чип активности и серая выключенная строка
+    expect(w.text()).toContain('активно')
+    expect(w.text()).toContain('выключено')
+    expect(w.findAll('.rule')[1].classes()).toContain('dimmed')
+
+    // тумблер правила (первый чекбокс - «Включить подмену для группы»)
+    await w.findAll('input[type="checkbox"]')[1].setValue(false)
+    expect(apply.attributes('disabled')).toBeUndefined()
+    // возврат к исходному состоянию снова зажимает кнопку
+    await w.findAll('input[type="checkbox"]')[1].setValue(true)
+    expect(apply.attributes('disabled')).toBeDefined()
+
+    await w.findAll('input[type="checkbox"]')[1].setValue(false)
+    await apply.trigger('click')
+    await vi.waitFor(() => expect(put).toBe(1))
+    w.unmount()
+  })
+
+  it('свёртывает правила при открытии и разворачивает по клику', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({
+          enabled: true,
+          rules: [
+            { on: true, sources: ['1.2.3.4/32'], target: '::1' },
+            { on: false, sources: ['5.6.7.8/32'], target: '::2' },
+          ],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.findAll('input').some((i) => (i.element as HTMLInputElement).value === '1.2.3.4/32')).toBe(true))
+    expect((w.find('details').element as HTMLDetailsElement).open).toBe(false)
+    expect(w.find('summary').text()).toContain('2 всего')
+    expect(w.find('summary').text()).toContain('включено 1')
+    expect(w.find('summary').text()).toContain('выключено 1')
+
+    await w.find('summary').trigger('click')
+    expect((w.find('details').element as HTMLDetailsElement).open).toBe(true)
+
+    // повторное открытие окна - снова свёрнуто
+    await w.setProps({ open: false })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect((w.find('details').element as HTMLDetailsElement).open).toBe(false))
+    w.unmount()
+  })
+
+  it('удаляет правило корзиной', async () => {
+    let saved: { rules: { sources: string[] }[] } | undefined
+    const fetchMock = vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+      if (url.endsWith('/override') && init?.method === 'PUT') {
+        saved = JSON.parse(init.body || '{}')
+        return new Response(JSON.stringify({ saved: true }), { status: 200 })
+      }
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({
+          enabled: true,
+          rules: [
+            { on: true, sources: ['1.2.3.4/32'], target: '::1' },
+            { on: true, sources: ['5.6.7.8/32'], target: '::2' },
+          ],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.findAll('input').some((i) => (i.element as HTMLInputElement).value === '1.2.3.4/32')).toBe(true))
+
+    const del = w.findAll('button').filter((b) => b.attributes('title') === 'удалить правило')
+    expect(del).toHaveLength(2)
+    await del[0].trigger('click')
+    expect(w.findAll('input').some((i) => (i.element as HTMLInputElement).value === '1.2.3.4/32')).toBe(false)
+    await w.findAll('button').find((b) => b.text() === 'Применить')!.trigger('click')
+    await vi.waitFor(() => expect(saved).toBeDefined())
+    expect(saved!.rules).toHaveLength(1)
+    expect(saved!.rules[0].sources).toEqual(['5.6.7.8/32'])
+    w.unmount()
+  })
 })
