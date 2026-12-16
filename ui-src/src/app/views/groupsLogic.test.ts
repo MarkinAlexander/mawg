@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { GroupView, Rule } from '../../api/types'
 import {
   backupKind, cascadeOptions, cyclesValid, degradedText, dedupImportRules, dupsEntries, exportStamp, groupHasDup, importVerdict,
-  groupMatchCount, groupMatches, hideOffGroups, hideOffRules, hlSegs, isDeviceGroup, normRuleValue, parseSources,
+  groupMatchCount, groupMatches, hideOffGroups, hideOffRules, hlSegs, isDeviceGroup, normRuleValue, overrideChip, parseSources,
   parseImportFile, presetRulesLine, showAllRules, srcBadge, srcListInitial,
   srcModeInitial, setSegmentSource, sourceCoversRouter, warnTitle, wireCascadeSel,
 } from './groupsLogic'
@@ -300,5 +300,30 @@ describe('sourceCoversRouter', () => {
     expect(sourceCoversRouter('10.1.30.0/33', addrs)).toBe(false);
     expect(sourceCoversRouter('10.1.30.0/abc', addrs)).toBe(false);
     expect(sourceCoversRouter('10.1.30.0', addrs)).toBe(false);
+  });
+});
+
+describe('overrideChip', () => {
+  it('без правил привязки чипа нет', () => {
+    expect(overrideChip(g({}))).toBeNull();
+    expect(overrideChip(g({ ipOverride: { enabled: true, rules: [] } }))).toBeNull();
+  });
+  it('включённая привязка: счётчики всего/активно и ok', () => {
+    const chip = overrideChip(g({ ipOverride: { enabled: true, rules: [
+      { sources: ['1.2.3.4/32'], target: '::1' },
+      { on: false, sources: ['5.6.7.8/32'], target: '::2' },
+      { on: true, sources: ['9.9.9.9/32'], target: '::3' },
+    ] } }));
+    expect(chip!.text).toBe('привязка 3/2');
+    expect(chip!.variant).toBe('ok');
+    expect(chip!.tooltip).toContain('правил 3, активно 2');
+  });
+  it('выключенная привязка: muted и пометка в тултипе', () => {
+    const chip = overrideChip(g({ ipOverride: { enabled: false, rules: [
+      { sources: ['1.2.3.4/32'], target: '::1' },
+    ] } }));
+    expect(chip!.variant).toBe('muted');
+    expect(chip!.text).toBe('привязка 1/1');
+    expect(chip!.tooltip).toContain('не исполняются');
   });
 });

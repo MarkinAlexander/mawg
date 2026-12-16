@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Карточка одной группы (тело v-for списка GroupsList): биндинги - из
 // контекста useGroupsList (provide/inject), имена прежние - из GroupsView.
-import { inject } from 'vue'
+import { computed, inject } from 'vue'
 import { UiBadge, UiButton, UiIcon, UiInput, UiSelect, UiSwitch } from '../../components/ui'
 import { useGroups } from '../../stores/groups'
 import { G } from '../glossary'
@@ -9,12 +9,14 @@ import { useSecrets } from '../secrets'
 import type { GroupView } from '../../api/types'
 import {
   degradedText, disabledRulesCount, enabledRulesCount, groupHasDup,
-  groupMatchCount, hlSegs, isDeviceGroup, POLICY_SHORT, RULE_HINTS,
+  groupMatchCount, hlSegs, isDeviceGroup, overrideChip, POLICY_SHORT, RULE_HINTS,
   RULE_PLACEHOLDERS, RULE_TYPES, ruleTypeOptions, srcBadge, warnTitle,
 } from './groupsLogic'
 import { GROUPS_LIST } from './groupsRules'
 
-defineProps<{ g: GroupView }>()
+const props = defineProps<{ g: GroupView }>()
+// чип привязки IP: счётчики из ipOverride группы (payload mt/groups)
+const ovrChip = computed(() => overrideChip(props.g))
 
 // приватный режим: в правилах скрываются только адреса из конфигов
 // (hosts каскадов), домены и чужие подсети видны (слово владельца)
@@ -161,6 +163,15 @@ const {
         class="muted rcount"
         title="адресов, выученных SNI-помощником и добавленных в группу синком (до 256, живут сутки после последнего замечания)"
       >sniq: {{ g.sniqCount }}</span>
+      <!-- чип привязки IP (слово владельца 17.12.2026): правила подмены
+           адреса назначения видны на карточке сразу, ховор поясняет -->
+      <UiBadge
+        v-if="ovrChip"
+        icon="link"
+        :text="ovrChip.text"
+        :variant="ovrChip.variant"
+        :tooltip="ovrChip.tooltip"
+      />
       <span class="sp" />
       <!-- импорт/копирование правил группы - иконки в шапке (слово
            владельца 2026-10-14: из ряда правил убрать, svg даст позже) -->

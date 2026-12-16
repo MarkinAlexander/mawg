@@ -24,6 +24,14 @@ describe('UiBadge', () => {
     const w = mount(UiBadge, { props: { text: 'x' } })
     expect(w.classes()).toContain('v-muted')
   })
+
+  it('иконка рендерится слева от текста', () => {
+    const w = mount(UiBadge, { props: { text: 'привязка 11/9', icon: 'link' } })
+    expect(w.find('.uiicon').exists()).toBe(true)
+    expect(w.find('.uiicon svg').exists()).toBe(true)
+    // иконка перед текстом
+    expect(w.element.firstChild?.classList.contains('uiicon')).toBe(true)
+  })
 })
 
 describe('UiBanner', () => {

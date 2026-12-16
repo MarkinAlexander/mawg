@@ -209,6 +209,24 @@ export function srcBadge(g: GroupView): { text: string; tooltip: string } | null
   return null;
 }
 
+// чип привязки IP на карточке группы (слово владельца 17.12.2026): группа
+// с правилами подмены видна сразу, ховер поясняет счётчики; окно правки
+// открывается кнопкой-цепочкой в строке группы
+export function overrideChip(g: GroupView): { text: string; variant: 'ok' | 'muted'; tooltip: string } | null {
+  const ovr = g.ipOverride;
+  const rules = ovr?.rules || [];
+  if (!rules.length) return null;
+  const on = rules.filter((r) => r.on !== false).length;
+  const state = ovr?.enabled
+    ? `включено, правил ${rules.length}, активно ${on}`
+    : `выключена, правил ${rules.length} (не исполняются)`;
+  return {
+    text: `привязка ${rules.length}/${on}`,
+    variant: ovr?.enabled ? 'ok' : 'muted',
+    tooltip: `Привязка IP - подмена адреса назначения: ${state}. Кнопка-цепочка в строке группы открывает окно правки`,
+  };
+}
+
 // диалог дубликатов (легаси showMTDupsDlg 1752-1784)
 
 export interface DupsEntry {

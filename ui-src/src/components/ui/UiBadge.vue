@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import UiIcon from './UiIcon.vue'
+import type { IconName } from './icons'
 
 // Бейдж статуса (legacy .badge up/fallback/cool + инлайн-перекраски).
-// tooltip идёт в title (cursor: help).
+// tooltip идёт в title (cursor: help). icon - необязательная иконка слева
+// от текста (наследует цвет варианта через currentColor).
 const props = defineProps<{
   text: string
   variant?: 'ok' | 'err' | 'warn' | 'info' | 'muted'
   tooltip?: string
+  icon?: IconName
 }>()
 
 const variant = computed(() => props.variant ?? 'muted')
@@ -17,11 +21,17 @@ const variant = computed(() => props.variant ?? 'muted')
     class="uibadge"
     :class="`v-${variant}`"
     :title="props.tooltip"
-  >{{ props.text }}</span>
+  ><UiIcon
+    v-if="props.icon"
+    :name="props.icon"
+  />{{ props.text }}</span>
 </template>
 
 <style scoped>
 .uibadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 1px 8px;
   border-radius: 10px;
   font-size: 11px;
