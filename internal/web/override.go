@@ -33,33 +33,21 @@ import (
 var errOverrideUnsupported = fmt.Errorf("IP Override требует MagiTrickle rev27+: обновите форк (панель → MagiTrickle → обновление)")
 
 // groupOverrideGet - GET /api/v1/groups/{id}/override
-// source=runtime - состояние из рантайма MT, минуя черновик: окно
-// привязки сверяет показываемое (черновик) с исполняемым, чтобы
-// подсветить неприменённый черновик (прод-кейс 18.12: тумблер выключен
-// в черновике, Применить серый, а MT исполняет старую привязку).
+// Окно привязки - операционная поверхность: читается только рантайм MT,
+// черновик не участвует ни в чтении, ни в записи (setGroupOverride).
+// Показ черновика здесь вводил в заблуждение: тумблер и правила из
+// черновика с серой кнопкой выглядели как применённые, а listener не
+// поднимался (прод-кейс 18.12.2026).
 func (s *Server) groupOverrideGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.mtOverrideCapable(r.Context()) {
 		writeErr(w, errOverrideUnsupported)
 		return
 	}
-	var groups []magitrickle.Group
-	if r.URL.Query().Get("source") == "runtime" {
-		var err error
-		groups, _, err = s.mtSnapshotCached()
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-	} else if draft, active := s.draftRead(); active {
-		groups = draft
-	} else {
-		var err error
-		groups, _, err = s.mtSnapshotCached()
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
+	groups, _, err := s.mtSnapshotCached()
+	if err != nil {
+		writeErr(w, err)
+		return
 	}
 	g, ok := groupByID(groups, id)
 	if !ok {
@@ -174,16 +162,10 @@ func (s *Server) groupOverrideImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("preview") == "true" {
-		var groups []magitrickle.Group
-		if draft, active := s.draftRead(); active {
-			groups = draft
-		} else {
-			var err error
-			groups, _, err = s.mtSnapshotCached()
-			if err != nil {
-				writeErr(w, err)
-				return
-			}
+		groups, _, err := s.mtSnapshotCached()
+		if err != nil {
+			writeErr(w, err)
+			return
 		}
 		if _, ok := groupByID(groups, id); !ok {
 			http.NotFound(w, r)
