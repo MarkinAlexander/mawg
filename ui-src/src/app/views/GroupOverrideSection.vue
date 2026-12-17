@@ -424,6 +424,10 @@ async function save(): Promise<void> {
       Применить
     </UiButton>
   </div>
+  <UiHint
+    v-if="groupsState.draft.active"
+    text="Автосохранение выключено: Применить кладёт правки в черновик. Чтобы правила заработали в MagiTrickle, отправьте их кнопкой Сохранить в списке групп."
+  />
   <template v-if="relay">
     <div class="sect">
       Статус

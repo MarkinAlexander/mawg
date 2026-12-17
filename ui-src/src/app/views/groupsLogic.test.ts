@@ -357,3 +357,23 @@ describe('bindingBroken', () => {
     expect(chip!.tooltip).toContain('у интерфейса нет IPv6');
   });
 });
+
+describe('overrideChip: черновик', () => {
+  it('неприменённые правки черновика: чип серый с пометкой и подсказкой', () => {
+    const chip = overrideChip(
+      g({ ipOverride: { enabled: true, rules: [{ sources: ['1.2.3.4/32'], target: '::1' }] } }),
+      ['g'],
+    );
+    expect(chip!.text).toBe('привязка 1/1 · в черновике');
+    expect(chip!.variant).toBe('muted');
+    expect(chip!.tooltip).toContain('Сохранить');
+  });
+  it('без черновика чип обычный', () => {
+    const chip = overrideChip(
+      g({ ipOverride: { enabled: true, rules: [{ sources: ['1.2.3.4/32'], target: '::1' }] } }),
+      [],
+    );
+    expect(chip!.text).toBe('привязка 1/1');
+    expect(chip!.variant).toBe('ok');
+  });
+});

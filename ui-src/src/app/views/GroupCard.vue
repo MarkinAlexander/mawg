@@ -16,8 +16,9 @@ import {
 import { GROUPS_LIST } from './groupsRules'
 
 const props = defineProps<{ g: GroupView }>()
-// чип привязки IP: счётчики из ipOverride группы (payload mt/groups)
-const ovrChip = computed(() => overrideChip(props.g))
+// чип привязки IP: счётчики из ipOverride группы (payload mt/groups);
+// draftIds - неприменённые правки черновика, чип помечает их
+const ovrChip = computed(() => overrideChip(props.g, state.draft.groupIds))
 
 // приватный режим: в правилах скрываются только адреса из конфигов
 // (hosts каскадов), домены и чужие подсети видны (слово владельца)
