@@ -388,7 +388,10 @@ func TestMTDraftRollbackClosesDraft(t *testing.T) {
 
 }
 
-func TestOverridePutCombinesCoverageAndOverrideInDraft(t *testing.T) {
+// привязка - операционная функция: Применить в окне пишет в MT напрямую
+// даже при выключенном автосохранении, черновик лечится версией рантайма
+// (прод-кейс 18.12.2026)
+func TestOverridePutWritesDirectlyWithAutosaveOff(t *testing.T) {
 	ts, mtState, st := newDraftTestServer(t)
 	draftFixture(t, mtState)
 	mtState.mu.Lock()
@@ -399,15 +402,23 @@ func TestOverridePutCombinesCoverageAndOverrideInDraft(t *testing.T) {
 	}
 	body := `{"enabled":true,"rules":[{"sources":["149.154.175.100/32"],"target":"2001:b28:f23d:f003::a"}],"addGroupSubnets":["149.154.175.100/32"]}`
 	if code, raw := httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/g1/override", body); code != http.StatusOK {
-		t.Fatalf("combined override draft PUT: %d %s", code, raw)
+		t.Fatalf("combined override PUT: %d %s", code, raw)
 	}
 	mtState.mu.Lock()
-	writes := mtState.writes
-	activeGroup := mtState.groups[0]
-	mtState.mu.Unlock()
-	if writes != 0 || len(activeGroup.Rules) != 1 || activeGroup.IpOverride != nil {
-		t.Fatalf("draft update reached active MT: writes=%d group=%+v", writes, activeGroup)
+	if mtState.writes == 0 {
+		mtState.mu.Unlock()
+		t.Fatal("PUT не дошёл до MT при выключенном автосохранении")
 	}
+	active := mtState.groups[0]
+	mtState.mu.Unlock()
+	if active.IpOverride == nil || !active.IpOverride.Enabled || len(active.IpOverride.Rules) != 1 {
+		t.Fatalf("ipOverride не применён в MT: %+v", active.IpOverride)
+	}
+	if len(active.Rules) != 2 || active.Rules[1].Rule != "149.154.175.100/32" {
+		t.Fatalf("подсеть классификации не добавлена: %+v", active.Rules)
+	}
+	// черновик вылечен версией рантайма: panel-Сохранить не откатит
+	// привязку и подсети
 	code, raw := httpDo(t, ts.URL, "GET", "/api/v1/mt/groups", "")
 	if code != http.StatusOK {
 		t.Fatalf("get draft groups: %d %s", code, raw)
@@ -418,22 +429,21 @@ func TestOverridePutCombinesCoverageAndOverrideInDraft(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &view); err != nil {
 		t.Fatal(err)
 	}
-	var draftGroup *magitrickle.Group
-	for i := range view.Groups {
-		if view.Groups[i].ID == "g1" {
-			draftGroup = &view.Groups[i]
-			break
+	for _, g := range view.Groups {
+		if g.ID != "g1" {
+			continue
 		}
+		if g.IpOverride == nil || !g.IpOverride.Enabled || len(g.Rules) != 2 {
+			t.Fatalf("черновик не вылечен рантаймом: %+v", g)
+		}
+		return
 	}
-	if draftGroup == nil || draftGroup.IpOverride == nil || !draftGroup.IpOverride.Enabled {
-		t.Fatalf("override missing from draft: %+v", draftGroup)
-	}
-	if len(draftGroup.Rules) != 2 || draftGroup.Rules[1].Type != "subnet" || draftGroup.Rules[1].Rule != "149.154.175.100/32" {
-		t.Fatalf("coverage subnet missing from same draft: %+v", draftGroup.Rules)
-	}
+	t.Fatalf("g1 не найден в черновике: %s", raw)
 }
 
-func TestOverridePutAddsMultipleCoverageSubnetsWithUniqueDraftIDs(t *testing.T) {
+// подсети классификации дедуплицируются против правил группы: привязка
+// пишется напрямую в MT (ID новым правилам назначает MT)
+func TestOverridePutAddsMultipleCoverageSubnetsUniqueIDs(t *testing.T) {
 	ts, mtState, st := newDraftTestServer(t)
 	draftFixture(t, mtState)
 	mtState.mu.Lock()
@@ -444,49 +454,30 @@ func TestOverridePutAddsMultipleCoverageSubnetsWithUniqueDraftIDs(t *testing.T) 
 	}
 	body := `{"enabled":true,"rules":[{"sources":["149.154.175.100/32","149.154.175.101/32"],"target":"2001:b28:f23d:f003::a"}],"addGroupSubnets":["149.154.175.100/32","149.154.175.101/32"]}`
 	if code, raw := httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/g1/override", body); code != http.StatusOK {
-		t.Fatalf("combined override draft PUT: %d %s", code, raw)
-	}
-	code, raw := httpDo(t, ts.URL, "GET", "/api/v1/mt/groups", "")
-	if code != http.StatusOK {
-		t.Fatalf("get draft groups: %d %s", code, raw)
-	}
-	var view struct {
-		Groups []magitrickle.Group `json:"groups"`
-	}
-	if err := json.Unmarshal([]byte(raw), &view); err != nil {
-		t.Fatal(err)
-	}
-	var draftGroup *magitrickle.Group
-	for i := range view.Groups {
-		if view.Groups[i].ID == "g1" {
-			draftGroup = &view.Groups[i]
-			break
-		}
-	}
-	if draftGroup == nil || len(draftGroup.Rules) != 3 {
-		t.Fatalf("expected original rule and two coverage subnets, got %+v", draftGroup)
-	}
-	ids := make(map[string]bool, len(draftGroup.Rules))
-	for _, rule := range draftGroup.Rules {
-		if rule.ID == "" || ids[rule.ID] {
-			t.Fatalf("draft rule IDs must be nonempty and unique: %+v", draftGroup.Rules)
-		}
-		ids[rule.ID] = true
-	}
-	if code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/apply-draft", ""); code != http.StatusOK {
-		t.Fatalf("apply multiple-subnet draft: %d %s", code, raw)
+		t.Fatalf("combined override PUT: %d %s", code, raw)
 	}
 	mtState.mu.Lock()
-	activeRules := mtState.groups[0].Rules
-	mtState.mu.Unlock()
-	if len(activeRules) != 3 {
-		t.Fatalf("apply wrote %d rules, want 3: %+v", len(activeRules), activeRules)
+	defer mtState.mu.Unlock()
+	active := mtState.groups[0]
+	// доменное правило фикстуры + обе подсети (дубль в addGroupSubnets
+	// и правилах привязки схлопнут)
+	if len(active.Rules) != 3 {
+		t.Fatalf("правила группы после привязки: %+v", active.Rules)
+	}
+	subnets := map[string]int{}
+	for _, rule := range active.Rules {
+		if rule.Type == "subnet" {
+			subnets[rule.Rule]++
+		}
+	}
+	if subnets["149.154.175.100/32"] != 1 || subnets["149.154.175.101/32"] != 1 {
+		t.Fatalf("подсети классификации задублированы или потеряны: %+v", active.Rules)
 	}
 }
 
-// интерфейс наборной группы принадлежит набору: движок двигает его в
-// рантайме мимо черновика, черновик при применении обязан взять
-// интерфейс из рантайма, а не вернуть устаревший (прод-кейс 18.12:
+// интерфейс наборной группы принадлежит набору, ipOverride - окну
+// привязки: оба движково-владельческие, черновик при применении берёт
+// их из рантайма, а не из своей устаревшей копии (прод-кейс 18.12:
 // набор перевёл telegram на warp, черновик держал tun3)
 func TestDraftMergeTakesBundledInterfaceFromRuntime(t *testing.T) {
 	draft := []magitrickle.Group{
@@ -495,7 +486,8 @@ func TestDraftMergeTakesBundledInterfaceFromRuntime(t *testing.T) {
 		{ID: "g2", Name: "обычная", Interface: "awg0", Enable: true},
 	}
 	current := []magitrickle.Group{
-		{ID: "g1", Name: "телега", Interface: "nwg2", Enable: true},
+		{ID: "g1", Name: "телега", Interface: "nwg2", Enable: true,
+			IpOverride: &magitrickle.GroupOverride{Enabled: false}},
 		{ID: "g2", Name: "обычная", Interface: "awg0", Enable: true},
 	}
 	merged := draftMerge(draft, current, map[string]bool{"g1": true})
@@ -506,8 +498,8 @@ func TestDraftMergeTakesBundledInterfaceFromRuntime(t *testing.T) {
 	if g1.Interface != "nwg2" {
 		t.Fatalf("наборная группа вернула устаревший интерфейс: %+v", g1)
 	}
-	if g1.IpOverride == nil || !g1.IpOverride.Enabled {
-		t.Fatalf("правки пользователя черновика потеряны: %+v", g1)
+	if g1.IpOverride == nil || g1.IpOverride.Enabled {
+		t.Fatalf("ipOverride не взят из рантайма: %+v", g1.IpOverride)
 	}
 	if g2 := merged[1]; g2.Interface != "awg0" {
 		t.Fatalf("интерфейс не-наборной группы испорчен: %+v", g2)

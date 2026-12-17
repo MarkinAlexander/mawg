@@ -230,11 +230,9 @@ export const BINDING_BROKEN_HINT = 'перехватываемые адреса 
 // с правилами подмены видна сразу, ховер поясняет счётчики; окно правки
 // открывается кнопкой-цепочкой в строке группы. Пока привязка сломана
 // (интерфейс без v6) чип серый: ok читался бы как рабочая привязка.
-// draftIds - группы с неприменёнными правками черновика: при выключенном
-// автосохранении Применить в окне кладёт привязку в черновик, и чип
-// обязан говорить об этом, иначе «привязка 11/11» читается как рабочая,
-// а в MT её ещё нет (кейс владельца 18.12.2026)
-export function overrideChip(g: GroupView, draftIds?: string[]): { text: string; variant: 'ok' | 'muted'; tooltip: string } | null {
+// Привязка применяется окном сразу и минует черновик (setGroupOverride),
+// поэтому payload всегда отражает исполняемое состояние
+export function overrideChip(g: GroupView): { text: string; variant: 'ok' | 'muted'; tooltip: string } | null {
   const ovr = g.ipOverride;
   const rules = ovr?.rules || [];
   if (!rules.length) return null;
@@ -243,14 +241,10 @@ export function overrideChip(g: GroupView, draftIds?: string[]): { text: string;
     ? `включено, правил ${rules.length}, активно ${on}`
     : `выключена, правил ${rules.length} (не исполняются)`;
   const dead = bindingBroken(g);
-  const inDraft = !!draftIds?.includes(g.id);
-  const draftNote = inDraft
-    ? 'правки в черновике: нажмите Сохранить в списке групп, чтобы применить их в MagiTrickle; '
-    : '';
   return {
-    text: inDraft ? `привязка ${rules.length}/${on} · в черновике` : `привязка ${rules.length}/${on}`,
-    variant: ovr?.enabled && !dead && !inDraft ? 'ok' : 'muted',
-    tooltip: `${draftNote}Привязка IP - подмена адреса назначения: ${state}${dead ? '; ' + BINDING_BROKEN_HINT : ''}. Кнопка-цепочка в строке группы открывает окно правки`,
+    text: `привязка ${rules.length}/${on}`,
+    variant: ovr?.enabled && !dead ? 'ok' : 'muted',
+    tooltip: `Привязка IP - подмена адреса назначения: ${state}${dead ? '; ' + BINDING_BROKEN_HINT : ''}. Кнопка-цепочка в строке группы открывает окно правки`,
   };
 }
 

@@ -391,11 +391,12 @@ func (s *Server) bundleOwnedIDs() map[string]bool {
 	return out
 }
 
-// draftRuntimeIfaces - копия черновика с интерфейсами наборных групп из
-// рантайма: набор двигает их в MT мимо черновика, панель обязана
-// показывать и вычислять статусы по актуальному интерфейсу. MT недоступен
-// - черновик возвращается как есть.
-func (s *Server) draftRuntimeIfaces(draft []magitrickle.Group) []magitrickle.Group {
+// draftRuntimeOwned - копия черновика с движково-владельческими полями из
+// рантайма: интерфейс наборных групп (набор двигает его в MT мимо
+// черновика) и ipOverride всех групп (окно привязки пишет в MT напрямую,
+// setGroupOverride). Панель обязана показывать и считать статусы по
+// актуальному. MT недоступен - черновик возвращается как есть.
+func (s *Server) draftRuntimeOwned(draft []magitrickle.Group) []magitrickle.Group {
 	owned := s.bundleOwnedIDs()
 	if len(owned) == 0 {
 		return draft
@@ -404,18 +405,21 @@ func (s *Server) draftRuntimeIfaces(draft []magitrickle.Group) []magitrickle.Gro
 	if err != nil {
 		return draft
 	}
-	rtIface := make(map[string]string, len(rt))
+	rtByID := make(map[string]magitrickle.Group, len(rt))
 	for _, g := range rt {
-		rtIface[g.ID] = g.Interface
+		rtByID[g.ID] = g
 	}
 	out := make([]magitrickle.Group, len(draft))
 	copy(out, draft)
 	for i := range out {
-		if owned[out[i].ID] {
-			if iface, ok := rtIface[out[i].ID]; ok {
-				out[i].Interface = iface
-			}
+		rtg, ok := rtByID[out[i].ID]
+		if !ok {
+			continue
 		}
+		if owned[out[i].ID] {
+			out[i].Interface = rtg.Interface
+		}
+		out[i].IpOverride = rtg.IpOverride
 	}
 	return out
 }
@@ -427,7 +431,9 @@ func (s *Server) draftRuntimeIfaces(draft []magitrickle.Group) []magitrickle.Gro
 // рантайма, которых в черновике нет (созданы фоном после старта черновика),
 // дописываются в конец; дубли по ID сворачиваются. У наборных групп из
 // рантайма берётся интерфейс (bundleOwnedIDs): набор двигает его в
-// рантайме мимо черновика.
+// рантайме мимо черновика. IpOverride берётся из рантайма у всех групп:
+// окно привязки пишет в MT напрямую (setGroupOverride), черновик этим
+// не владеет.
 func draftMerge(draft, current []magitrickle.Group, bundleOwned map[string]bool) []magitrickle.Group {
 	curByID := make(map[string]magitrickle.Group, len(current))
 	for _, g := range current {
@@ -450,6 +456,9 @@ func draftMerge(draft, current []magitrickle.Group, bundleOwned map[string]bool)
 			if cg, ok := curByID[g.ID]; ok {
 				g.Interface = cg.Interface
 			}
+		}
+		if cg, ok := curByID[g.ID]; ok {
+			g.IpOverride = cg.IpOverride
 		}
 		merged = append(merged, stripDraftIDs(g))
 	}

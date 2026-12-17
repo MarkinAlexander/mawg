@@ -5,7 +5,7 @@ import { UiBadge, UiButton, UiHelp, UiHint, UiIcon, UiInput, UiSwitch, UiTextare
 import { useToast } from '../../stores/toast';
 import { useConfirm } from '../../stores/confirm';
 import { useGroups } from '../../stores/groups';
-import type { MtDraft, RelayStatusRes } from '../../api/types';
+import type { RelayStatusRes } from '../../api/types';
 import { splitIps } from './poolSettingsLogic';
 import { mergeTelegramRules, sameOverrideRules, telegramCoverageGaps, telegramOverrideConflicts, telegramTemplate } from './overrideLogic';
 import { BINDING_BROKEN_HINT, BINDING_BROKEN_TEXT, IPV6_BROKEN } from './groupsLogic';
@@ -203,6 +203,9 @@ async function doImport(): Promise<void> {
     push(e instanceof Error ? e.message : String(e), true);
   }
 }
+// черновик не владеет привязкой: окно пишет в MT напрямую
+// привязка пишется в MT напрямую (setGroupOverride), мимо черновика:
+// Применить в этом окне применяет немедленно при любом режиме автосохранения
 async function reload(): Promise<void> {
   try {
     const st = await api<{ enabled: boolean; rules?: { on?: boolean; sources?: string[]; target?: string }[]; ipv6Status?: string }>(
@@ -247,7 +250,7 @@ async function save(): Promise<void> {
   busy.value = true;
   try {
     const payload = overridePayload();
-    const r = await api<{ saved: boolean; draft?: MtDraft; addedGroupSubnets?: number }>(
+    const r = await api<{ saved: boolean; addedGroupSubnets?: number }>(
       'PUT',
       `/mt/groups/${encodeURIComponent(props.groupId)}/override`,
       {
@@ -255,15 +258,12 @@ async function save(): Promise<void> {
         ...(payload.enabled && pendingCoverage.value.length ? { addGroupSubnets: pendingCoverage.value } : {}),
       },
     );
-    if (r.draft) groupsState.draft = r.draft;
     const addedCoverage = r.addedGroupSubnets || 0;
     const skippedCoverage = !enabled.value && pendingCoverage.value.length > 0;
     pendingCoverage.value = [];
     await reload();
     await refreshGroups(true);
-    push(groupsState.autoSave
-      ? `${enabled.value ? 'IP Override применён MagiTrickle' : 'IP Override выключен'}${addedCoverage ? `; добавлено подсетей: ${addedCoverage}` : ''}${skippedCoverage ? '; подсети не добавлены, так как функция выключена' : ''}`
-      : `IP Override${addedCoverage ? ` и подсети (${addedCoverage})` : ''} добавлен в черновик${skippedCoverage ? '; подсети не добавлены, так как функция выключена' : ''}`);
+    push(`${enabled.value ? 'IP Override применён MagiTrickle' : 'IP Override выключен'}${addedCoverage ? `; добавлено подсетей: ${addedCoverage}` : ''}${skippedCoverage ? '; подсети не добавлены, так как функция выключена' : ''}`);
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
   } finally {
@@ -424,10 +424,6 @@ async function save(): Promise<void> {
       Применить
     </UiButton>
   </div>
-  <UiHint
-    v-if="groupsState.draft.active"
-    text="Автосохранение выключено: Применить кладёт правки в черновик. Чтобы правила заработали в MagiTrickle, отправьте их кнопкой Сохранить в списке групп."
-  />
   <template v-if="relay">
     <div class="sect">
       Статус

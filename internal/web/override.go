@@ -17,6 +17,7 @@ package web
 // собственную исполнительную копию конфигурации запрещено (§15, §23).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -32,6 +33,10 @@ import (
 var errOverrideUnsupported = fmt.Errorf("IP Override требует MagiTrickle rev27+: обновите форк (панель → MagiTrickle → обновление)")
 
 // groupOverrideGet - GET /api/v1/groups/{id}/override
+// source=runtime - состояние из рантайма MT, минуя черновик: окно
+// привязки сверяет показываемое (черновик) с исполняемым, чтобы
+// подсветить неприменённый черновик (прод-кейс 18.12: тумблер выключен
+// в черновике, Применить серый, а MT исполняет старую привязку).
 func (s *Server) groupOverrideGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.mtOverrideCapable(r.Context()) {
@@ -39,7 +44,14 @@ func (s *Server) groupOverrideGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var groups []magitrickle.Group
-	if draft, active := s.draftRead(); active {
+	if r.URL.Query().Get("source") == "runtime" {
+		var err error
+		groups, _, err = s.mtSnapshotCached()
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+	} else if draft, active := s.draftRead(); active {
 		groups = draft
 	} else {
 		var err error
@@ -118,7 +130,6 @@ func (s *Server) groupOverridePut(w http.ResponseWriter, r *http.Request) {
 			addRules[i].Enable = true
 		}
 	}
-	draft := !s.autoSaveOn()
 	found, added, err := s.setGroupOverride(r, id, &magitrickle.GroupOverride{Enabled: req.Enabled, Rules: req.Rules}, addRules)
 	if err != nil {
 		writeErr(w, err)
@@ -126,10 +137,6 @@ func (s *Server) groupOverridePut(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		http.NotFound(w, r)
-		return
-	}
-	if draft {
-		s.draftResponse(w, http.StatusOK, map[string]any{"saved": true, "group": id, "addedGroupSubnets": added})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "group": id, "addedGroupSubnets": added})
@@ -185,7 +192,6 @@ func (s *Server) groupOverrideImport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"imported": len(rules), "rules": rules})
 		return
 	}
-	draft := !s.autoSaveOn()
 	found, _, err := s.setGroupOverride(r, id, &magitrickle.GroupOverride{Enabled: true, Rules: rules}, nil)
 	if err != nil {
 		writeErr(w, err)
@@ -193,10 +199,6 @@ func (s *Server) groupOverrideImport(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		http.NotFound(w, r)
-		return
-	}
-	if draft {
-		s.draftResponse(w, http.StatusOK, map[string]any{"saved": true, "imported": len(rules), "group": id})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "imported": len(rules), "group": id})
@@ -208,54 +210,84 @@ func (s *Server) groupOverrideImport(w http.ResponseWriter, r *http.Request) {
 // проверки конфликтов CIDR между группами больше нет (§9.2): у групп MT
 // есть приоритеты и ограничения по источникам, один адрес может
 // обрабатываться по-разному для разных клиентов.
+//
+// Пишет ВСЕГДА напрямую в MT, минуя черновик: привязка - операционная
+// функция (listener relay, перехват), и Применить в окне обязан
+// применять (слово владельца 18.12.2026: двухступенчатое «черновик +
+// Сохранить» ломало сценарий «включил - применил - добавил правила -
+// закрыл»: карточка показывала привязку из черновика, MT её не имел).
+// Черновик сразу после записи лечится версией рантайма - иначе
+// panel-Сохранить откатил бы привязку и добавленные подсети старой
+// копией из черновика.
 func (s *Server) setGroupOverride(r *http.Request, id string, ov *magitrickle.GroupOverride, addRules []magitrickle.Rule) (bool, int, error) {
 	found := false
 	added := 0
-	mutateGroup := func(g *magitrickle.Group, draft bool) {
-		g.IpOverride = ov
-		seen := make(map[string]bool, len(g.Rules)+len(addRules))
-		for _, rule := range g.Rules {
-			seen[rule.Type+" "+rule.Rule] = true
-		}
-		for _, rule := range addRules {
-			key := rule.Type + " " + rule.Rule
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			if draft {
-				rule.ID = draftLocalRuleID(g.Rules)
-			}
-			g.Rules = append(g.Rules, rule)
-			added++
-		}
-	}
-	if !s.autoSaveOn() {
-		err := s.draftMutate(r.Context(), func(groups []magitrickle.Group) []magitrickle.Group {
-			for i := range groups {
-				if groups[i].ID != id {
-					continue
-				}
-				mutateGroup(&groups[i], true)
-				found = true
-				break
-			}
-			return groups
-		})
-		return found, added, err
-	}
 	err := s.mtApplyGroups(r.Context(), func(groups []magitrickle.Group) bool {
 		for i := range groups {
 			if groups[i].ID != id {
 				continue
 			}
-			mutateGroup(&groups[i], false)
 			found = true
+			g := &groups[i]
+			g.IpOverride = ov
+			seen := make(map[string]bool, len(g.Rules)+len(addRules))
+			for _, rule := range g.Rules {
+				seen[rule.Type+" "+rule.Rule] = true
+			}
+			for _, rule := range addRules {
+				key := rule.Type + " " + rule.Rule
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				g.Rules = append(g.Rules, rule)
+				added++
+			}
 			return true
 		}
 		return false
 	})
-	return found, added, err
+	if err != nil {
+		return found, added, err
+	}
+	if found {
+		s.syncDraftGroup(r.Context(), id)
+	}
+	return found, added, nil
+}
+
+// syncDraftGroup - при активном черновике копия группы в черновике
+// заменяется версией рантайма: окно привязки пишет в MT мимо черновика
+// (см. setGroupOverride), устаревшая копия откатила бы привязку при
+// следующем panel-Сохранить. Группа, исчезнувшая в рантайме, черновик
+// не трогает.
+func (s *Server) syncDraftGroup(ctx context.Context, id string) {
+	if _, active := s.draftRead(); !active {
+		return
+	}
+	rt, _, err := s.mtSnapshotCached()
+	if err != nil {
+		return
+	}
+	var fresh *magitrickle.Group
+	for i := range rt {
+		if rt[i].ID == id {
+			fresh = &rt[i]
+			break
+		}
+	}
+	if fresh == nil {
+		return
+	}
+	_ = s.draftMutate(ctx, func(groups []magitrickle.Group) []magitrickle.Group {
+		for i := range groups {
+			if groups[i].ID == id {
+				groups[i] = *fresh
+				break
+			}
+		}
+		return groups
+	})
 }
 
 // relayStatus - GET /api/v1/relay/status: прокси состояния Native Relay

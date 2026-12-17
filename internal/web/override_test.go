@@ -392,83 +392,49 @@ func TestGroupOverrideEndpoints(t *testing.T) {
 	}
 }
 
-func TestGroupOverrideDraftLifecycle(t *testing.T) {
+// привязка применяется окном немедленно при любом режиме автосохранения
+// (слово владельца 18.12.2026): отключение сохраняет правила, повторное
+// включение и импорт меняют MT сразу, черновик не участвует
+func TestGroupOverrideAppliesImmediatelyWithAutosaveOff(t *testing.T) {
 	ts, mt := newOverrideTestServer(t, "0.8.2-rev27-mawg-dev")
 	if code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/autosave", `{"enable":false}`); code != http.StatusOK {
 		t.Fatalf("autosave off: %d %s", code, raw)
 	}
 
+	// отключение: правила сохраняются вместе с выключенным состоянием
 	body := `{"enabled":false,"rules":[{"sources":["149.154.175.100/32"],"target":"2001:b28:f23d:f003::a"}]}`
 	if code, raw := httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/g1/override", body); code != http.StatusOK {
-		t.Fatalf("draft override PUT: %d %s", code, raw)
-	}
-
-	// Черновик виден панели, но MT ещё не менялся; выключенное состояние
-	// не должно выбрасывать сохранённые правила.
-	code, raw := httpDo(t, ts.URL, "GET", "/api/v1/mt/groups/g1/override", "")
-	if code != http.StatusOK {
-		t.Fatalf("draft override GET: %d %s", code, raw)
-	}
-	var got struct {
-		Enabled bool                       `json:"enabled"`
-		Rules   []magitrickle.OverrideRule `json:"rules"`
-	}
-	if err := json.Unmarshal([]byte(raw), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Enabled || len(got.Rules) != 1 || got.Rules[0].Target != "2001:b28:f23d:f003::a" {
-		t.Fatalf("черновик override: %+v", got)
+		t.Fatalf("disable override PUT: %d %s", code, raw)
 	}
 	mt.mu.Lock()
-	unchanged := mt.groups[0].IpOverride == nil
+	disabled := mt.groups[0].IpOverride
 	mt.mu.Unlock()
-	if !unchanged {
-		t.Fatal("override дошёл до MT при выключенном автосохранении")
+	if disabled == nil || disabled.Enabled || len(disabled.Rules) != 1 {
+		t.Fatalf("выключенный override не применён с правилами сразу: %+v", disabled)
 	}
 
-	if code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/apply-draft", ""); code != http.StatusOK {
-		t.Fatalf("apply disabled override: %d %s", code, raw)
-	}
-	mt.mu.Lock()
-	appliedDisabled := mt.groups[0].IpOverride
-	mt.mu.Unlock()
-	if appliedDisabled == nil || appliedDisabled.Enabled || len(appliedDisabled.Rules) != 1 {
-		t.Fatalf("выключенный override не применён с правилами: %+v", appliedDisabled)
-	}
-
-	// Повторная правка и отмена оставляют ранее сохранённое выключенное
-	// состояние и его правила.
+	// повторное включение - тоже сразу
 	enabledBody := `{"enabled":true,"rules":[{"sources":["149.154.175.100/32"],"target":"2001:b28:f23d:f003::a"}]}`
 	if code, raw := httpDo(t, ts.URL, "PUT", "/api/v1/mt/groups/g1/override", enabledBody); code != http.StatusOK {
-		t.Fatalf("draft override re-enable: %d %s", code, raw)
-	}
-	if code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/discard-draft", ""); code != http.StatusOK {
-		t.Fatalf("discard: %d %s", code, raw)
-	}
-	code, raw = httpDo(t, ts.URL, "GET", "/api/v1/mt/groups/g1/override", "")
-	if code != http.StatusOK {
-		t.Fatalf("GET after discard: %d %s", code, raw)
-	}
-	if err := json.Unmarshal([]byte(raw), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Enabled || len(got.Rules) != 1 {
-		t.Fatalf("discard не восстановил сохранённый override: %+v", got)
-	}
-
-	// Импорт также идёт в тот же черновик и до apply не меняет MT.
-	imp := `[{"ip_cidr":["149.154.175.100/32"],"action":"route-options","override_address":"2001:b28:f23d:f003::a"}]`
-	if code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/groups/g1/override/import", imp); code != http.StatusOK {
-		t.Fatalf("draft override import: %d %s", code, raw)
-	}
-	if code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/apply-draft", ""); code != http.StatusOK {
-		t.Fatalf("apply: %d %s", code, raw)
+		t.Fatalf("re-enable PUT: %d %s", code, raw)
 	}
 	mt.mu.Lock()
-	applied := mt.groups[0].IpOverride
+	enabled := mt.groups[0].IpOverride
 	mt.mu.Unlock()
-	if applied == nil || !applied.Enabled || len(applied.Rules) != 1 {
-		t.Fatalf("override не применён из черновика: %+v", applied)
+	if enabled == nil || !enabled.Enabled || len(enabled.Rules) != 1 {
+		t.Fatalf("включённый override не применён сразу: %+v", enabled)
+	}
+
+	// импорт - в MT сразу
+	imp := `[{"ip_cidr":["149.154.175.100/32"],"action":"route-options","override_address":"2001:b28:f23d:f003::a"}]`
+	if code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/groups/g1/override/import", imp); code != http.StatusOK {
+		t.Fatalf("import PUT: %d %s", code, raw)
+	}
+	mt.mu.Lock()
+	imported := mt.groups[0].IpOverride
+	mt.mu.Unlock()
+	if imported == nil || !imported.Enabled || len(imported.Rules) != 1 || imported.Rules[0].Sources[0] != "149.154.175.100/32" {
+		t.Fatalf("импорт не применён сразу: %+v", imported)
 	}
 }
 

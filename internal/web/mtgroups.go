@@ -159,10 +159,10 @@ func (s *Server) mtDuplicates(w http.ResponseWriter, r *http.Request) {
 func (s *Server) mtGetGroups(w http.ResponseWriter, r *http.Request) {
 	// активный черновик (114-док) отдаётся вместо снапшота: панель видит
 	// правки до применения; MT не дёргаем - правки живут локально.
-	// Интерфейсы наборных групп берутся из рантайма: набор двигает их в
-	// MT мимо черновика (draftRuntimeIfaces)
+	// Интерфейсы наборных групп и ipOverride всех групп берутся из
+	// рантайма: они движково-владельческие (draftRuntimeOwned)
 	if groups, active := s.draftRead(); active {
-		s.mtGroupsView(w, r, s.draftRuntimeIfaces(groups), s.mtInterfaceTitles())
+		s.mtGroupsView(w, r, s.draftRuntimeOwned(groups), s.mtInterfaceTitles())
 		return
 	}
 	groups, titles, err := s.mtSnapshotCached()
