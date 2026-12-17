@@ -32,6 +32,11 @@ type probeCacheEntry struct {
 	rtt  int
 	err  error
 	at   time.Time
+	// prev - результат предыдущей пробы при перезапуске: пока новая идёт,
+	// статусные читатели показывают его, а не «нет данных» - иначе чип
+	// привязки и политики мигают зелёным в паузах между пробами (живая
+	// проверка 17.12: unreachable через 30с TTL превращался в not_checked)
+	prev *probeCacheEntry
 }
 
 type probeCacheKey struct {
@@ -443,6 +448,13 @@ func (e *Engine) startDeviceProbeAny(device string, cfg store.ProbeConfig, v6 bo
 		}
 	}
 	c := &probeCacheEntry{cfg: cfg, done: make(chan struct{}), at: e.now()}
+	if old := e.probeCache[key]; old != nil && old.cfg == cfg {
+		select {
+		case <-old.done:
+			c.prev = old
+		default:
+		}
+	}
 	e.probeCache[key] = c
 	go func() {
 		if store.IsHTTPProbe(cfg.Target) {
@@ -586,8 +598,25 @@ func (e *Engine) ipv6ProbeStatus(device string, probe *store.ProbeConfig) string
 	}
 	c := e.cachedProbeV6(device, probe.Normalized())
 	if c == nil {
+		c = e.recentProbeV6(device, probe.Normalized())
+	}
+	if c == nil {
 		return IPv6StatusNotChecked
 	}
+	return probeVerdict(c)
+}
+
+// recentProbeV6 - тот же слот кэша без TTL-фильтра: истёкший вердикт
+// держится до прихода нового, вместо «нет данных» между пробами.
+func (e *Engine) recentProbeV6(device string, cfg store.ProbeConfig) *probeCacheEntry {
+	e.probeMu.Lock()
+	defer e.probeMu.Unlock()
+	return e.probeCache[probeKeyV6(device, cfg)]
+}
+
+// probeVerdict - вердикт записи пробы; пока проба перепроверяется,
+// показывается предыдущий вердикт.
+func probeVerdict(c *probeCacheEntry) string {
 	select {
 	case <-c.done:
 		if c.healthy() {
@@ -595,6 +624,9 @@ func (e *Engine) ipv6ProbeStatus(device string, probe *store.ProbeConfig) string
 		}
 		return IPv6StatusUnreachable
 	default:
+		if c.prev != nil {
+			return probeVerdict(c.prev)
+		}
 		return IPv6StatusChecking
 	}
 }

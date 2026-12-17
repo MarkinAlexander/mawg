@@ -196,3 +196,50 @@ func TestSuspendGroupsLastChanceOnV4OnlyPolicyBackup(t *testing.T) {
 		t.Fatalf("degraded flag missing or wrong: %+v (ok=%v)", dg, ok)
 	}
 }
+
+func TestIPv6ProbeStatusKeepsStaleVerdict(t *testing.T) {
+	// TTL пробы истёк, новой нет: статус держит вердикт последней пробы,
+	// а не not_checked - иначе чип привязки мигает зелёным в паузах
+	// между пробами (живая проверка 17.12)
+	_, mtURL := newGroupsMT(t, magitrickle.Group{
+		ID: "g1", Name: "ipv6", Interface: "nwg2", Enable: true,
+		IpOverride: &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{{
+			Sources: []string{"149.154.175.100/32"}, Target: "2001:4860:4860::8888",
+		}}},
+	})
+	st, fb, cl := setup(t, store.FallbackDirect)
+	policy := store.GroupPolicy{OnDead: store.PolicyIface, Iface: "tun9"}
+	if err := st.SetGroupPolicy("g1", &policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceMode("tun9", store.IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceProbeV6("tun9", &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "2001:4860:4860::8844"}); err != nil {
+		t.Fatal(err)
+	}
+	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("2001:4860::/32 dev tun9")
+	fb.TunnelsOverride = []platform.SlotInfo{{Device: "tun9", LinkUp: true}}
+	fb.DeviceProbe["tun9"] = fake.DevProbe{OK: true, RTTms: 40}
+	e := newEngine(st.Store, fb, cl, mtURL)
+	e.refreshProbeStatus("tun9")
+	waitForIPv6Status(t, e, "tun9", IPv6StatusOK)
+
+	// сеть не менялась, пробу никто не перезапускал, TTL вышел
+	cl.Add(probeStatusTTL + time.Second)
+	if got := e.DeviceIPv6Status("tun9"); got != IPv6StatusOK {
+		t.Fatalf("stale verdict lost after TTL: %q", got)
+	}
+
+	// проба перезапустилась (перепроверка идёт) - вердикт предыдущей;
+	// фейковая проба мгновенная, ждём и новый вердикт
+	fb.DeviceProbe["tun9"] = fake.DevProbe{OK: false}
+	e.refreshProbeStatus("tun9")
+	deadline := time.Now().Add(2 * time.Second)
+	for e.DeviceIPv6Status("tun9") != IPv6StatusUnreachable && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := e.DeviceIPv6Status("tun9"); got != IPv6StatusUnreachable {
+		t.Fatalf("new probe result did not arrive: %q", got)
+	}
+}
