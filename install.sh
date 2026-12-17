@@ -507,7 +507,12 @@ if [ "$MODE" = install ]; then
             say "обновление до AmneziaWG 3.1 (репозиторий Slava-Shchipunov)"
             warn "заменяет kmod, после установки потребуется перезагрузка роутера"
             if ask "продолжить обновление AmneziaWG до 3.1"; then
-                do_fetch "https://raw.githubusercontent.com/2Grey/awg-openwrt/refs/heads/master/amneziawg-install.sh" "$TMP/awg.sh" \
+                # скрипт Slava-Shchipunov, не 2Grey: у 2Grey внутри wget с
+                # GNU-опцией -t, которой нет в busybox wget 1.37 (кейс
+                # пользователя 17.12: OpenWrt 25.12.6, "wget: unrecognized
+                # option: t"); -e -n у скрипта Slava те же (без вопросов,
+                # без настройки интерфейса)
+                do_fetch "https://raw.githubusercontent.com/Slava-Shchipunov/awg-openwrt/refs/heads/master/amneziawg-install.sh" "$TMP/awg.sh" \
                     && sh "$TMP/awg.sh" -e -n < /dev/null \
                     || warn "обновление AWG не удалось, смотрите вывод выше"
                 warn "перезагрузите роутер после установки"

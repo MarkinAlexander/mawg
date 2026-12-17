@@ -115,7 +115,12 @@ func awgToolsVersion(v string) int {
 // оставляет в памяти прежний модуль до перезагрузки.
 const awgDirectAction = `rel=$(. /etc/openwrt_release 2>/dev/null; echo "$DISTRIB_RELEASE:$DISTRIB_ARCH") && ver=${rel%%:*} && arch=${rel##*:} && tgt=$(ubus call system board 2>/dev/null | tr -d ' ' | grep -o '"target":"[^"]*"' | cut -d'"' -f4 | tr '/' '_') && base="https://github.com/2Grey/awg-openwrt/releases/download/v$ver" && wget -4 -O /tmp/kmod-awg.ipk "$base/kmod-amneziawg_v${ver}_${arch}_${tgt}.ipk" && wget -4 -O /tmp/tools-awg.ipk "$base/amneziawg-tools_v${ver}_${arch}_${tgt}.ipk" && opkg install /tmp/kmod-awg.ipk /tmp/tools-awg.ipk && (rmmod amneziawg 2>/dev/null || true; modprobe amneziawg 2>/dev/null || true) && rm -f /tmp/kmod-awg.ipk /tmp/tools-awg.ipk`
 
-const awgScriptAction = "wget -4 -O /tmp/awg-install.sh https://raw.githubusercontent.com/2Grey/awg-openwrt/refs/heads/master/amneziawg-install.sh && sh /tmp/awg-install.sh -e -n < /dev/null"
+// скрипт ставит AWG 3.1 и kmod из релизов под версию прошивки; форк
+// Slava-Shchipunov вместо 2Grey: у 2Grey внутри wget с GNU-опцией -t,
+// которой нет в busybox (кейс пользователя 17.12: cudy WBR3000UAX,
+// OpenWrt 25.12.6, вечное "wget: unrecognized option: t"), ручной запуск
+// скрипта Slava тем же busybox wget прошёл целиком
+const awgScriptAction = "wget -4 -O /tmp/awg-install.sh https://raw.githubusercontent.com/Slava-Shchipunov/awg-openwrt/refs/heads/master/amneziawg-install.sh && sh /tmp/awg-install.sh -e -n < /dev/null"
 
 func awgAction(release string) string {
 	if strings.HasPrefix(release, "25.") {
@@ -248,7 +253,7 @@ func checkOpenwrt(run Runner) Result {
 		note := "В официальном репозитории версия 1.x; для I-пакетов (AWG 2.0+) затем обновление до 3.1."
 		if !packages.hasPackage("amneziawg-tools") {
 			action = packages.awgAction(openwrtRelease(run))
-			confirm = "Установить AmneziaWG 3.1 из репозитория 2Grey/awg-openwrt? Заменяется модуль ядра, после установки нужна перезагрузка."
+			confirm = "Установить AmneziaWG 3.1 из репозитория Slava-Shchipunov/awg-openwrt? Заменяется модуль ядра, после установки нужна перезагрузка."
 			note = "Пакетов AmneziaWG в настроенных репозиториях нет; ставится сборка 3.1 (I-пакеты AWG 2.0/3.x) с заменой модуля ядра."
 		}
 		res.Items = append(res.Items, Item{
