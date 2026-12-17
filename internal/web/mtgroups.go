@@ -15,6 +15,7 @@ import (
 
 	"mawg/internal/cascade"
 	"mawg/internal/magitrickle"
+	"mawg/internal/rotator"
 	"mawg/internal/store"
 )
 
@@ -210,6 +211,13 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 		// SniqCount - сколько адресов в группе ведёт синк sniq (126-док):
 		// сами managed subnet-правила из редактируемого списка скрыты
 		SniqCount int `json:"sniqCount,omitempty"`
+		// Ipv6Status - статус IPv6 текущего интерфейса группы: для групп с
+		// v6-целями привязки (ok / not_configured / no_route / unreachable
+		// / ...), для остальных - статус v6-пробы интерфейса. Чип
+		// «привязка деактивирована» панель показывает при включённом
+		// ipOverride с активными v6-целями и статусе без рабочего v6
+		// (слово владельца 17.12.2026)
+		Ipv6Status string `json:"ipv6Status,omitempty"`
 	}
 	policies := map[string]store.GroupPolicy{}
 	for id, p := range s.store.GroupPoliciesAll() {
@@ -259,6 +267,11 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 		gv.DnsTunnel = g.Name == "dns-tunnel"
 		if d, ok := degraded[g.ID]; ok {
 			gv.Degraded = d.Mode
+		}
+		if s.engine != nil {
+			gv.Ipv6Status = s.engine.IPv6GroupStatus(g)
+		} else {
+			gv.Ipv6Status = rotator.IPv6StatusUnknown
 		}
 		seen[g.Interface] = true
 		out = append(out, gv)

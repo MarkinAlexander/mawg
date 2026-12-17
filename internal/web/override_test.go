@@ -144,8 +144,47 @@ func newOverrideTestServer(t *testing.T, rev string) (*httptest.Server, *fakeMTO
 	return ts, mt
 }
 
-func TestRelayStatusProxyPreservesActiveIPv6Connection(t *testing.T) {
+// payload mt/groups несёт ipv6Status группы: для группы с v6-целями
+// привязки на интерфейсе без v6-маршрутов - not_configured (чип
+// «привязка деактивирована» строится на этом поле, слово владельца
+// 17.12.2026)
+func TestMtGroupsPayloadCarriesIPv6Status(t *testing.T) {
 	ts, mt := newOverrideTestServer(t, "0.8.2-rev27-mawg-dev")
+	mt.mu.Lock()
+	mt.groups[0].IpOverride = &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{{
+		Sources: []string{"149.154.175.100/32"}, Target: "2001:4860:4860::8888",
+	}}}
+	mt.mu.Unlock()
+
+	resp, err := http.Get(ts.URL + "/api/v1/mt/groups")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Groups []struct {
+			ID         string `json:"id"`
+			Ipv6Status string `json:"ipv6Status"`
+		} `json:"groups"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Groups) != 2 {
+		t.Fatalf("groups = %d, хочу 2", len(out.Groups))
+	}
+	if out.Groups[0].ID != "g1" {
+		t.Fatalf("первая группа %q, хочу g1", out.Groups[0].ID)
+	}
+	if out.Groups[0].Ipv6Status != rotator.IPv6StatusNotConfigured {
+		t.Fatalf("ipv6Status группы с v6-целями = %q, хочу %q (фейк без v6-маршрутов)", out.Groups[0].Ipv6Status, rotator.IPv6StatusNotConfigured)
+	}
+	if out.Groups[1].Ipv6Status == "" {
+		t.Fatal("ipv6Status отсутствует в payload у группы без привязки")
+	}
+}
+
+func TestRelayStatusProxyPreservesActiveIPv6Connection(t *testing.T) {	ts, mt := newOverrideTestServer(t, "0.8.2-rev27-mawg-dev")
 	mt.relay = magitrickle.RelayStatusRes{
 		Running: true,
 		Active:  1,
