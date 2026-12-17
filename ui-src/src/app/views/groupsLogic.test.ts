@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { GroupView, Rule } from '../../api/types'
 import {
   backupKind, cascadeOptions, cyclesValid, degradedText, dedupImportRules, dupsEntries, exportStamp, groupHasDup, importVerdict,
-  groupMatchCount, groupMatches, hideOffGroups, hideOffRules, hlSegs, isDeviceGroup, normRuleValue, overrideChip, parseSources,
+  bindingBroken, groupMatchCount, groupMatches, hideOffGroups, hideOffRules, hlSegs, isDeviceGroup, normRuleValue, overrideChip, parseSources,
   parseImportFile, presetRulesLine, showAllRules, srcBadge, srcListInitial,
   srcModeInitial, setSegmentSource, sourceCoversRouter, warnTitle, wireCascadeSel,
 } from './groupsLogic'
@@ -325,5 +325,35 @@ describe('overrideChip', () => {
     expect(chip!.variant).toBe('muted');
     expect(chip!.text).toBe('привязка 1/1');
     expect(chip!.tooltip).toContain('не исполняются');
+  });
+});
+
+describe('bindingBroken', () => {
+  const ovr = { enabled: true, rules: [{ sources: ['1.2.3.4/32'], target: '2001:4860:4860::8888' }] };
+  it('override с v6-целью и интерфейс без рабочего v6 - привязка сломана', () => {
+    expect(bindingBroken(g({ ipOverride: ovr, ipv6Status: 'not_configured' }))).toBe(true);
+    expect(bindingBroken(g({ ipOverride: ovr, ipv6Status: 'no_route' }))).toBe(true);
+    expect(bindingBroken(g({ ipOverride: ovr, ipv6Status: 'unreachable' }))).toBe(true);
+  });
+  it('рабочий v6 и статусы без данных смерть не заявляют', () => {
+    expect(bindingBroken(g({ ipOverride: ovr, ipv6Status: 'ok' }))).toBe(false);
+    expect(bindingBroken(g({ ipOverride: ovr, ipv6Status: 'probe_not_configured' }))).toBe(false);
+    expect(bindingBroken(g({ ipOverride: ovr, ipv6Status: 'not_checked' }))).toBe(false);
+    expect(bindingBroken(g({ ipOverride: ovr }))).toBe(false);
+  });
+  it('без включённого override или без активных v6-целей признака нет', () => {
+    expect(bindingBroken(g({ ipOverride: { ...ovr, enabled: false }, ipv6Status: 'not_configured' }))).toBe(false);
+    expect(bindingBroken(g({
+      ipOverride: { enabled: true, rules: [
+        { on: false, sources: ['1.2.3.4/32'], target: '::1' },
+        { sources: ['1.2.3.4/32'], target: '9.9.9.9' },
+      ] },
+      ipv6Status: 'not_configured',
+    }))).toBe(false);
+  });
+  it('сломанная привязка сералит чип привязки и добавляет причину в тултип', () => {
+    const chip = overrideChip(g({ ipOverride: ovr, ipv6Status: 'not_configured' }));
+    expect(chip!.variant).toBe('muted');
+    expect(chip!.tooltip).toContain('у интерфейса нет IPv6');
   });
 });

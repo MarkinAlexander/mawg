@@ -209,9 +209,27 @@ export function srcBadge(g: GroupView): { text: string; tooltip: string } | null
   return null;
 }
 
+// доказанно без рабочего IPv6: перехватываемые адреса умирают.
+// probe_not_configured / not_checked / unknown - данных нет, смерть
+// привязки не заявляем
+export const IPV6_BROKEN = ['not_configured', 'no_route', 'unreachable'];
+
+// признак «привязка деактивирована: IPv4 only» (слово владельца
+// 17.12.2026): ipOverride включён, есть активные v6-цели, а текущий
+// интерфейс группы без рабочего v6
+export function bindingBroken(g: GroupView): boolean {
+  if (!g.ipOverride?.enabled) return false;
+  const hasV6 = (g.ipOverride.rules || []).some((r) => r.on !== false && (r.target || '').includes(':'));
+  return hasV6 && IPV6_BROKEN.includes(g.ipv6Status || '');
+}
+
+export const BINDING_BROKEN_TEXT = 'привязка деактивирована: IPv4 only';
+export const BINDING_BROKEN_HINT = 'перехватываемые адреса не работают: у интерфейса нет IPv6; соединения к ним умирают';
+
 // чип привязки IP на карточке группы (слово владельца 17.12.2026): группа
 // с правилами подмены видна сразу, ховер поясняет счётчики; окно правки
-// открывается кнопкой-цепочкой в строке группы
+// открывается кнопкой-цепочкой в строке группы. Пока привязка сломана
+// (интерфейс без v6) чип серый: ok читался бы как рабочая привязка
 export function overrideChip(g: GroupView): { text: string; variant: 'ok' | 'muted'; tooltip: string } | null {
   const ovr = g.ipOverride;
   const rules = ovr?.rules || [];
@@ -220,10 +238,11 @@ export function overrideChip(g: GroupView): { text: string; variant: 'ok' | 'mut
   const state = ovr?.enabled
     ? `включено, правил ${rules.length}, активно ${on}`
     : `выключена, правил ${rules.length} (не исполняются)`;
+  const dead = bindingBroken(g);
   return {
     text: `привязка ${rules.length}/${on}`,
-    variant: ovr?.enabled ? 'ok' : 'muted',
-    tooltip: `Привязка IP - подмена адреса назначения: ${state}. Кнопка-цепочка в строке группы открывает окно правки`,
+    variant: ovr?.enabled && !dead ? 'ok' : 'muted',
+    tooltip: `Привязка IP - подмена адреса назначения: ${state}${dead ? '; ' + BINDING_BROKEN_HINT : ''}. Кнопка-цепочка в строке группы открывает окно правки`,
   };
 }
 

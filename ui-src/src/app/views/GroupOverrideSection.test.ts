@@ -253,6 +253,31 @@ describe('GroupOverrideSection', () => {
     await w.setProps({ open: true })
     await vi.waitFor(() => expect(w.text()).toContain('нет IPv6-маршрута'))
     expect(w.text()).toContain('IPv6-цель')
+    // бейдж «привязка деактивирована» в окне при доказанно мёртвом v6
+    // (слово владельца 17.12.2026)
+    expect(w.text()).toContain('привязка деактивирована: IPv4 only')
+    w.unmount()
+  })
+
+  it('без рабочего v6 у целей бейдж деактивации не показывается', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith('/override')) {
+        return new Response(JSON.stringify({ enabled: true, ipv6Status: 'ok', rules: [
+          { on: true, sources: ['149.154.175.100/32'], target: '2001:4860:4860::8888' },
+        ] }), { status: 200 })
+      }
+      if (url.endsWith('/relay/status')) {
+        return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({}), { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    useGroups().state.groups = [{ id: 'g1', interface: 'nwg7', rules: [] }] as never
+
+    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
+    await w.setProps({ open: true })
+    await vi.waitFor(() => expect(w.text()).toContain('IPv6 работает'))
+    expect(w.text()).not.toContain('привязка деактивирована')
     w.unmount()
   })
 

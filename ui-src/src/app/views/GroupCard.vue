@@ -8,7 +8,8 @@ import { G } from '../glossary'
 import { useSecrets } from '../secrets'
 import type { GroupView } from '../../api/types'
 import {
-  degradedText, disabledRulesCount, enabledRulesCount, groupHasDup,
+  BINDING_BROKEN_HINT, BINDING_BROKEN_TEXT,
+  bindingBroken, degradedText, disabledRulesCount, enabledRulesCount, groupHasDup,
   groupMatchCount, hlSegs, isDeviceGroup, overrideChip, POLICY_SHORT, RULE_HINTS,
   RULE_PLACEHOLDERS, RULE_TYPES, ruleTypeOptions, srcBadge, warnTitle,
 } from './groupsLogic'
@@ -171,6 +172,14 @@ const {
         :text="ovrChip.text"
         :variant="ovrChip.variant"
         :tooltip="ovrChip.tooltip"
+      />
+      <!-- привязка деактивирована: текущий интерфейс без рабочего IPv6,
+           v6-цели привязки умирают (слово владельца 17.12.2026) -->
+      <UiBadge
+        v-if="bindingBroken(g)"
+        :text="BINDING_BROKEN_TEXT"
+        variant="warn"
+        :tooltip="BINDING_BROKEN_HINT + '. Переключите группу на интерфейс с рабочим IPv6'"
       />
       <span class="sp" />
       <!-- импорт/копирование правил группы - иконки в шапке (слово

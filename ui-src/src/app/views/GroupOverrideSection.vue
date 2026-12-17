@@ -8,6 +8,7 @@ import { useGroups } from '../../stores/groups';
 import type { MtDraft, RelayStatusRes } from '../../api/types';
 import { splitIps } from './poolSettingsLogic';
 import { mergeTelegramRules, sameOverrideRules, telegramCoverageGaps, telegramOverrideConflicts, telegramTemplate } from './overrideLogic';
+import { BINDING_BROKEN_HINT, BINDING_BROKEN_TEXT, IPV6_BROKEN } from './groupsLogic';
 import { ipv6BadgeOf } from './ifacesLogic';
 
 // Секция «IP Override» в настройках группы (перенос Native Relay в
@@ -61,6 +62,9 @@ const draftIPv6Targets = computed(() => ipv6TargetsSignature(
 const displayedIPv6Status = computed(() => draftIPv6Targets.value === ipv6StatusTargets.value ? ipv6Status.value : 'unknown');
 const ipv6Badge = computed(() => ipv6BadgeOf(displayedIPv6Status.value));
 const hasIPv6Targets = computed(() => enabled.value && drafts.value.some((r) => r.on && r.targetText.includes(':')));
+// бейдж «привязка деактивирована» (слово владельца 17.12.2026): тот же
+// признак, что на карточке группы, но с учётом несохранённых правок
+const bindingDead = computed(() => hasIPv6Targets.value && IPV6_BROKEN.includes(displayedIPv6Status.value));
 const ipv6Warning = computed(() => {
   if (!hasIPv6Targets.value) return '';
   switch (displayedIPv6Status.value) {
@@ -388,6 +392,12 @@ async function save(): Promise<void> {
       <UiBadge
         :text="ipv6Badge.short"
         :variant="ipv6Badge.variant"
+      />
+      <UiBadge
+        v-if="bindingDead"
+        :text="BINDING_BROKEN_TEXT"
+        variant="warn"
+        :tooltip="BINDING_BROKEN_HINT"
       />
     </div>
     <UiHint
