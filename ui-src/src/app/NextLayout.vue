@@ -19,11 +19,19 @@ onBeforeUnmount(stop);
 // Липкая шапка на десктопе (просьба пользователя: листаешь - панель
 // остаётся сверху, вкладки и поиск всегда под рукой): при скролле
 // сжимается в одну строку - строка меты прячется, паддинги меньше.
+// Сжатие - по гистерезису (вкл > 28, выкл < 4): сжатие меняет высоту
+// документа, и на одном пороге у границы браузер под clamp'ом высоты
+// листал позицию обратно, класс флапал туда-сюда (кейс владельца
+// 18.12.2026). Полоса 24px больше дельты высоты шапки (~20px).
 const scrolled = ref(false);
 const onScroll = () => {
-  scrolled.value = window.scrollY > 8;
+  const y = window.scrollY;
+  scrolled.value = scrolled.value ? y > 4 : y > 28;
 };
-onMounted(() => window.addEventListener('scroll', onScroll, { passive: true }));
+onMounted(() => {
+  scrolled.value = window.scrollY > 28;
+  window.addEventListener('scroll', onScroll, { passive: true });
+});
 onBeforeUnmount(() => window.removeEventListener('scroll', onScroll));
 
 // Мобильное меню: НЕ в шапке (растягивало её), а кнопкой внизу справа
