@@ -235,8 +235,76 @@ func TestApplyReplacesExistingPeerToClearStaleAllowedIPs(t *testing.T) {
 	t.Fatalf("Apply did not remove the existing peer before re-adding it; commands: %v", commands)
 }
 
-func TestApplyFailsClosedWhenExistingPeerStateCannotBeRead(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+// precondition выката rev27+ на Кинетик (слово владельца): ndm не строит
+// ядровых маршрутов из allow-ips, без пина v6-проба врала «unreachable»
+func TestApplyPinsIPv6ProbeRoute(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"Wireguard0","wireguard":{"peer":[]}}`))
+	}))
+	defer server.Close()
+	oldBase := rciBase
+	rciBase = server.URL
+	t.Cleanup(func() { rciBase = oldBase })
+	var pins [][]string
+	b := &Backend{
+		ndmcFn: func(string) (string, error) { return "", nil },
+		ipRun: func(args ...string) (string, error) {
+			pins = append(pins, args)
+			return "", nil
+		},
+	}
+	err := b.Apply(store.Pool{
+		Name: "test",
+		Settings: store.PoolSettings{
+			KeeneticSlot: "Wireguard0",
+			ProbeV6:      &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "2001:4860:4860::8844"},
+		},
+	}, wgconf.Config{
+		PrivateKey: "PRIVATE",
+		Addresses:  []string{"10.2.0.3/32", "fd00::1/128"},
+		Peer:       wgconf.Peer{PublicKey: "PUB", EndpointHost: "192.0.2.1", EndpointPort: 51820},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pins) != 1 || strings.Join(pins[0], " ") != "ip -6 route replace 2001:4860:4860::8844 dev nwg0" {
+		t.Fatalf("v6 probe pin missing or wrong: %v", pins)
+	}
+}
+
+func TestApplySkipsIPv6PinWithoutV6Targets(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"Wireguard0","wireguard":{"peer":[]}}`))
+	}))
+	defer server.Close()
+	oldBase := rciBase
+	rciBase = server.URL
+	t.Cleanup(func() { rciBase = oldBase })
+	var pins [][]string
+	b := &Backend{
+		ndmcFn: func(string) (string, error) { return "", nil },
+		ipRun: func(args ...string) (string, error) {
+			pins = append(pins, args)
+			return "", nil
+		},
+	}
+	err := b.Apply(store.Pool{
+		Name:     "test",
+		Settings: store.PoolSettings{KeeneticSlot: "Wireguard0"},
+	}, wgconf.Config{
+		PrivateKey: "PRIVATE",
+		Addresses:  []string{"10.2.0.3/32"},
+		Peer:       wgconf.Peer{PublicKey: "PUB", EndpointHost: "192.0.2.1", EndpointPort: 51820},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pins) != 0 {
+		t.Fatalf("v4-only config must not pin v6 routes: %v", pins)
+	}
+}
+
+func TestApplyFailsClosedWhenExistingPeerStateCannotBeRead(t *testing.T) {	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer server.Close()

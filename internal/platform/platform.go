@@ -24,6 +24,31 @@ func PingArgs(device, target string) []string {
 // сети. Используется авто-пробой ротатора и пином route6 на openwrt.
 const DefaultProbeV6Target = "2606:4700:4700::1111"
 
+// ProbeV6PinTarget - цель пина v6-пробы в kernel (пин ставят бэкенды
+// после поднятия интерфейса): заданный literal IPv6 или авто-цель для
+// конфигов с v6-адресом; "" - пин не нужен (http-цель с динамическим
+// AAAA или туннель без v6 - осознанное ограничение).
+func ProbeV6PinTarget(pool store.Pool, cfg wgconf.Config) string {
+	hasV6 := false
+	for _, a := range cfg.Addresses {
+		if strings.Contains(a, ":") {
+			hasV6 = true
+			break
+		}
+	}
+	if !hasV6 {
+		return ""
+	}
+	if p := pool.Settings.ProbeV6; p != nil {
+		ip := net.ParseIP(p.Target)
+		if ip == nil || ip.To4() != nil {
+			return ""
+		}
+		return p.Target
+	}
+	return DefaultProbeV6Target
+}
+
 func ParseIPv6Routes(output string) map[string][]netip.Prefix {
 	routes := map[string][]netip.Prefix{}
 	for _, line := range strings.Split(output, "\n") {

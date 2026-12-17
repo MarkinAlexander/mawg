@@ -32,8 +32,11 @@ var (
 )
 
 type Backend struct {
-	token  func() string
+	token func() string
 	ndmcFn func(string) (string, error)
+	// ipRun - раннер ip-команд пина v6-пробы (см. Apply); подменяется в
+	// тестах, nil - реальный ip с ограничением времени
+	ipRun func(args ...string) (string, error)
 	// dumpMu/dump/dumpAt - общий дамп /rci/show/interface с TTL 5с: ротатор,
 	// Slots и ручные статусы дергают его пачками в один цикл - один HTTP к
 	// ndm вместо пяти; парс один на дамп.
@@ -632,6 +635,22 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 		if _, err := b.ndmc(s); err != nil {
 			return err
 		}
+	}
+	// пин v6-цели пробы прямо в kernel (аналог ensureProbePins openwrt):
+	// ndm не строит ядровых маршрутов из allow-ips, и без пина ping -6
+	// падает «Network unreachable» - живой v6-туннель выглядел
+	// «unreachable», v6-гейты фейловера решали по битым данным (кейс owrt
+	// 17.12.2026; precondition выката rev27+ на Кинетик - слово владельца).
+	// Best-effort: отказ пина применению конфига не мешает, ndm-пин v4
+	// продолжает ставиться из шагов выше.
+	if target := platform.ProbeV6PinTarget(pool, cfg); target != "" {
+		runIp := b.ipRun
+		if runIp == nil {
+			runIp = func(args ...string) (string, error) {
+				return platform.RunBoundedOutput(exec.Command(args[0], args[1:]...), 10*time.Second)
+			}
+		}
+		_, _ = runIp("ip", "-6", "route", "replace", target, "dev", DeviceName(slot))
 	}
 	return nil
 }
