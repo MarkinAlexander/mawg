@@ -483,3 +483,78 @@ func TestOverridePutAddsMultipleCoverageSubnetsWithUniqueDraftIDs(t *testing.T) 
 		t.Fatalf("apply wrote %d rules, want 3: %+v", len(activeRules), activeRules)
 	}
 }
+
+// интерфейс наборной группы принадлежит набору: движок двигает его в
+// рантайме мимо черновика, черновик при применении обязан взять
+// интерфейс из рантайма, а не вернуть устаревший (прод-кейс 18.12:
+// набор перевёл telegram на warp, черновик держал tun3)
+func TestDraftMergeTakesBundledInterfaceFromRuntime(t *testing.T) {
+	draft := []magitrickle.Group{
+		{ID: "g1", Name: "телега", Interface: "tun3", Enable: true,
+			IpOverride: &magitrickle.GroupOverride{Enabled: true}},
+		{ID: "g2", Name: "обычная", Interface: "awg0", Enable: true},
+	}
+	current := []magitrickle.Group{
+		{ID: "g1", Name: "телега", Interface: "nwg2", Enable: true},
+		{ID: "g2", Name: "обычная", Interface: "awg0", Enable: true},
+	}
+	merged := draftMerge(draft, current, map[string]bool{"g1": true})
+	if len(merged) != 2 {
+		t.Fatalf("merged = %d групп", len(merged))
+	}
+	g1 := merged[0]
+	if g1.Interface != "nwg2" {
+		t.Fatalf("наборная группа вернула устаревший интерфейс: %+v", g1)
+	}
+	if g1.IpOverride == nil || !g1.IpOverride.Enabled {
+		t.Fatalf("правки пользователя черновика потеряны: %+v", g1)
+	}
+	if g2 := merged[1]; g2.Interface != "awg0" {
+		t.Fatalf("интерфейс не-наборной группы испорчен: %+v", g2)
+	}
+}
+
+// отображение при активном черновике: интерфейс наборной группы
+// показывается из рантайма, правки пользователя черновика видны рядом
+func TestMTGetGroupsShowsBundledRuntimeInterface(t *testing.T) {
+	ts, mtState, st := newDraftTestServer(t)
+	draftFixture(t, mtState)
+	if err := st.SetAutoSaveMT(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateBundle(store.Bundle{Name: "tg", Members: []string{"warp"}, Groups: []string{"g1"}}); err != nil {
+		t.Fatal(err)
+	}
+	// правка в черновик (создаёт черновик с копией g1 на awg0)
+	if code, raw := httpDo(t, ts.URL, "POST", "/api/v1/mt/groups/g1/enable", `{"enable":false}`); code != 200 {
+		t.Fatalf("toggle: status %d, body %s", code, raw)
+	}
+	// фон (набор) двигает интерфейс в MT мимо черновика
+	mtState.mu.Lock()
+	mtState.groups[0].Interface = "nwg2"
+	mtState.mu.Unlock()
+
+	code, raw := httpDo(t, ts.URL, "GET", "/api/v1/mt/groups", "")
+	if code != 200 {
+		t.Fatalf("mt/groups: status %d, body %s", code, raw)
+	}
+	var out struct {
+		Groups []magitrickle.Group `json:"groups"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range out.Groups {
+		if g.ID != "g1" {
+			continue
+		}
+		if g.Interface != "nwg2" {
+			t.Fatalf("карточка показывает устаревший интерфейс наборной группы: %+v", g)
+		}
+		if g.Enable {
+			t.Fatalf("правка черновика (выключение) пропала: %+v", g)
+		}
+		return
+	}
+	t.Fatalf("g1 не найден в payload: %s", raw)
+}

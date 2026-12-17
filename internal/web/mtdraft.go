@@ -376,13 +376,59 @@ func stripDraftIDs(g magitrickle.Group) magitrickle.Group {
 	return g
 }
 
+// bundleOwnedIDs - группы, чей интерфейс принадлежит набору: движок
+// переписывает его в рантайме MT мимо черновика, поэтому интерфейс
+// наборной группы черновик не владеет - ни в отображении, ни при
+// применении (прод-кейс 18.12: набор перевёл telegram на warp, активный
+// черновик продолжал показывать tun3 и при «Сохранить» вернул бы назад).
+func (s *Server) bundleOwnedIDs() map[string]bool {
+	out := map[string]bool{}
+	for _, b := range s.store.Bundles() {
+		for _, id := range b.Groups {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// draftRuntimeIfaces - копия черновика с интерфейсами наборных групп из
+// рантайма: набор двигает их в MT мимо черновика, панель обязана
+// показывать и вычислять статусы по актуальному интерфейсу. MT недоступен
+// - черновик возвращается как есть.
+func (s *Server) draftRuntimeIfaces(draft []magitrickle.Group) []magitrickle.Group {
+	owned := s.bundleOwnedIDs()
+	if len(owned) == 0 {
+		return draft
+	}
+	rt, _, err := s.mtSnapshotCached()
+	if err != nil {
+		return draft
+	}
+	rtIface := make(map[string]string, len(rt))
+	for _, g := range rt {
+		rtIface[g.ID] = g.Interface
+	}
+	out := make([]magitrickle.Group, len(draft))
+	copy(out, draft)
+	for i := range out {
+		if owned[out[i].ID] {
+			if iface, ok := rtIface[out[i].ID]; ok {
+				out[i].Interface = iface
+			}
+		}
+	}
+	return out
+}
+
 // draftMerge - черновик поверх АКТУАЛЬНОГО MT (114-док): фоновые писатели
 // правят служебные группы (dnszone-*/dns-tunnel/«Служебная: ») между
 // правками пользователя, поэтому их версии берутся из рантайма по ID, а
 // не из черновика; служебная, удалённая фоном, не воскрешается. Группы
 // рантайма, которых в черновике нет (созданы фоном после старта черновика),
-// дописываются в конец; дубли по ID сворачиваются.
-func draftMerge(draft, current []magitrickle.Group) []magitrickle.Group {
+// дописываются в конец; дубли по ID сворачиваются. У наборных групп из
+// рантайма берётся интерфейс (bundleOwnedIDs): набор двигает его в
+// рантайме мимо черновика.
+func draftMerge(draft, current []magitrickle.Group, bundleOwned map[string]bool) []magitrickle.Group {
 	curByID := make(map[string]magitrickle.Group, len(current))
 	for _, g := range current {
 		curByID[g.ID] = g
@@ -399,6 +445,11 @@ func draftMerge(draft, current []magitrickle.Group) []magitrickle.Group {
 				merged = append(merged, cg)
 			}
 			continue
+		}
+		if bundleOwned[g.ID] {
+			if cg, ok := curByID[g.ID]; ok {
+				g.Interface = cg.Interface
+			}
 		}
 		merged = append(merged, stripDraftIDs(g))
 	}
@@ -449,7 +500,7 @@ func (s *Server) mtApplyDraft(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	merged := draftMerge(draft, current)
+	merged := draftMerge(draft, current, s.bundleOwnedIDs())
 	if err := s.mtReplaceGroups(r.Context(), merged); err != nil {
 		s.mtDraftMu.Unlock()
 		writeErr(w, err)
