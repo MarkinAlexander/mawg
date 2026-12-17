@@ -226,6 +226,72 @@ func (e *Engine) rebindGroups(p store.Pool, targetDevice string) {
 	e.store.LogEvent(p.Name, "magitrickle", "groups rebound to "+targetDevice+": "+fmt.Sprint(rebound))
 }
 
+// degStaleCycles - сколько домашних циклов флаг degraded может указывать
+// на несуществующий исходный интерфейс, прежде чем сбросится.
+const degStaleCycles = 3
+
+// clearStaleDegraded - флаг degraded с исчезнувшим исходным интерфейсом
+// (пул удалён, туннель чужого софта пропал) навсегда блокирует политику
+// группы: restore-ветка ждёт оживления исходника, failover-ветка
+// недостижима (прод-кейс 18.12.2026: telegram с флагом на давно мёртвый
+// awgfree не переключался на запасной вовсе, пока флаг не сняли руками).
+// Исчезновение N циклов подряд - флаг мусор: сброс с событием; живая
+// политика поставит новый флаг при следующем фейловере.
+func (e *Engine) clearStaleDegraded() {
+	degraded := e.store.DegradedGroups()
+	if len(degraded) == 0 {
+		e.degStaleMiss = nil
+		return
+	}
+	known := map[string]bool{}
+	for _, p := range e.store.Pools() {
+		if d := p.DeviceName(); d != "" {
+			known[d] = true
+		}
+	}
+	slots, slotsErr := e.backend.Slots()
+	tunnels, tunnelsErr := e.backend.SysTunnels()
+	if slotsErr != nil && tunnelsErr != nil {
+		// перечисление недоступно - обвинять флаги нельзя
+		return
+	}
+	for _, sl := range slots {
+		known[sl.Device] = true
+	}
+	for _, sl := range tunnels {
+		known[sl.Device] = true
+	}
+	missing := map[string]bool{}
+	for id, d := range degraded {
+		if !known[d.OrigIface] {
+			missing[id] = true
+		}
+	}
+	if len(missing) == 0 {
+		e.degStaleMiss = nil
+		return
+	}
+	var dropped []string
+	for id := range missing {
+		e.degStaleMiss[id]++
+		if e.degStaleMiss[id] >= degStaleCycles {
+			dropped = append(dropped, id)
+		}
+	}
+	if len(dropped) == 0 {
+		return
+	}
+	e.store.MutateDegraded(func(m map[string]store.DegradedGroup) {
+		for _, id := range dropped {
+			delete(m, id)
+			delete(e.degStaleMiss, id)
+		}
+	})
+	for _, id := range dropped {
+		e.store.LogEvent("policy", "degraded", "группа "+id+": флаг degraded указывал на несуществующий интерфейс "+degraded[id].OrigIface+" - сброшен, политика снова работает")
+	}
+}
+
 // restoreReboundGroups - true, когда возвращать больше нечего.
 func (e *Engine) restoreReboundGroups(p store.Pool) bool {
 	st := e.store.State(p.Name)
@@ -352,6 +418,7 @@ func (e *Engine) checkGroupPolicies() {
 	if e.mt == nil {
 		return
 	}
+	e.clearStaleDegraded()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 

@@ -243,3 +243,47 @@ func TestIPv6ProbeStatusKeepsStaleVerdict(t *testing.T) {
 		t.Fatalf("new probe result did not arrive: %q", got)
 	}
 }
+
+// флаг degraded с исчезнувшим исходником навсегда блокировал политику
+// группы (прод-кейс 18.12: флаг на мёртвый awgfree) - watchdog снимает
+// его после N циклов и пишет событие
+func TestClearStaleDegradedDropsMissingIface(t *testing.T) {
+	_, mtURL := newGroupsMT(t, magitrickle.Group{
+		ID: "g1", Name: "x", Interface: "tun9", Enable: true,
+	})
+	st, fb, cl := setup(t, store.FallbackDirect)
+	if err := st.SetIfaceMode("tun9", store.IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	st.Store.MutateDegraded(func(m map[string]store.DegradedGroup) {
+		m["g1"] = store.DegradedGroup{OrigIface: "nwg9-мертвый", Mode: store.PolicyIface}
+	})
+	e := newEngine(st.Store, fb, cl, mtURL)
+	for i := 0; i < degStaleCycles; i++ {
+		e.clearStaleDegraded()
+	}
+	if _, ok := st.Store.DegradedGroups()["g1"]; ok {
+		t.Fatal("флаг на несуществующий интерфейс не сброшен")
+	}
+}
+
+// живой исходник флаг не сбрасывает
+func TestClearStaleDegradedKeepsKnownIface(t *testing.T) {
+	_, mtURL := newGroupsMT(t, magitrickle.Group{
+		ID: "g1", Name: "x", Interface: "tun9", Enable: true,
+	})
+	st, fb, cl := setup(t, store.FallbackDirect)
+	if err := st.SetIfaceMode("tun9", store.IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	st.Store.MutateDegraded(func(m map[string]store.DegradedGroup) {
+		m["g1"] = store.DegradedGroup{OrigIface: "nwg2", Mode: store.PolicyIface}
+	})
+	e := newEngine(st.Store, fb, cl, mtURL)
+	for i := 0; i < degStaleCycles+2; i++ {
+		e.clearStaleDegraded()
+	}
+	if _, ok := st.Store.DegradedGroups()["g1"]; !ok {
+		t.Fatal("флаг с живым исходником сброшен зря")
+	}
+}

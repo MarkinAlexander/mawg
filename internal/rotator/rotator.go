@@ -69,6 +69,9 @@ type Engine struct {
 	polFails   map[string]int
 	polOks     map[string]int
 	polSamples map[string]*probeCacheEntry
+	// degStaleMiss - счётчик циклов, сколько флаг degraded указывает на
+	// несуществующий исходный интерфейс (clearStaleDegraded)
+	degStaleMiss map[string]int
 
 	lane     map[string]time.Time // фоновые пробы в полёте: пул -> старт
 	laneMu   sync.Mutex
@@ -118,6 +121,7 @@ func New(st *store.Store, b platform.Backend, mt *magitrickle.Client) *Engine {
 		polFails:      map[string]int{},
 		polOks:        map[string]int{},
 		polSamples:    map[string]*probeCacheEntry{},
+		degStaleMiss:  map[string]int{},
 		lane:          map[string]time.Time{},
 		startDue:      map[string]time.Time{},
 		smartPause:    5 * time.Second,
