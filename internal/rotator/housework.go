@@ -119,8 +119,12 @@ func (e *Engine) suspendGroups(p store.Pool) {
 			pol := e.store.GroupPolicy(g.ID)
 			switch {
 			case pol.OnDead == store.PolicyIface && pol.Iface != "" && pol.Iface != dev:
-				if !e.groupIPv6CandidateReady(pol.Iface, *g) {
+				move, last := e.v6Failover(pol.Iface, *g)
+				if !move {
 					continue
+				}
+				if last {
+					e.logLastChance(p.Name, pol.Iface, *g)
 				}
 				degraded[g.ID] = store.DegradedGroup{OrigIface: g.Interface, Mode: store.PolicyIface + ":" + pol.Iface}
 				g.Interface = pol.Iface
@@ -179,8 +183,12 @@ func (e *Engine) rebindGroups(p store.Pool, targetDevice string) {
 			pol := e.store.GroupPolicy(g.ID)
 			if g.Enable {
 				if pol.OnDead == store.PolicyIface && pol.Iface != "" && pol.Iface != dev {
-					if !e.groupIPv6CandidateReady(pol.Iface, *g) {
+					move, last := e.v6Failover(pol.Iface, *g)
+					if !move {
 						continue
+					}
+					if last {
+						e.logLastChance(p.Name, pol.Iface, *g)
 					}
 					degraded[g.ID] = store.DegradedGroup{OrigIface: g.Interface, Mode: store.PolicyIface + ":" + pol.Iface}
 					g.Interface = pol.Iface
@@ -188,8 +196,12 @@ func (e *Engine) rebindGroups(p store.Pool, targetDevice string) {
 					continue
 				}
 			}
-			if !e.groupIPv6CandidateReady(targetDevice, *g) {
+			move, last := e.v6Failover(targetDevice, *g)
+			if !move {
 				continue
+			}
+			if last {
+				e.logLastChance(p.Name, targetDevice, *g)
 			}
 			g.Interface = targetDevice
 			rebound = append(rebound, g.ID)
@@ -239,9 +251,13 @@ func (e *Engine) restoreReboundGroups(p store.Pool) bool {
 			if !restore[g.ID] || g.Interface == dev {
 				continue
 			}
-			if !e.groupIPv6CandidateReady(dev, *g) {
+			move, last := e.v6Restore(dev, g.Interface, *g)
+			if !move {
 				pending = append(pending, g.ID)
 				continue
+			}
+			if last {
+				e.logLastChance(p.Name, dev, *g)
 			}
 			g.Interface = dev
 			restored = append(restored, g.ID)
@@ -323,10 +339,6 @@ func (e *Engine) groupInterfaceHealth(group magitrickle.Group, device string, he
 	default:
 		return false, false
 	}
-}
-
-func (e *Engine) groupIPv6CandidateReady(device string, group magitrickle.Group) bool {
-	return e.ipv6GroupStatus(device, group) == IPv6StatusOK
 }
 
 func (e *Engine) IPv6GroupStatus(group magitrickle.Group) string {
@@ -453,7 +465,10 @@ func (e *Engine) checkGroupPolicies() {
 			if dg.Mode == store.PolicyIface && g.Interface == dg.OrigIface {
 				if known && !origHealthy && pol.OnDead == store.PolicyIface &&
 					pol.Iface != "" && pol.Iface != g.Interface && g.Enable {
-					if e.groupIPv6CandidateReady(pol.Iface, g) {
+					if move, last := e.v6Failover(pol.Iface, g); move {
+						if last {
+							e.logLastChance("policy", pol.Iface, g)
+						}
 						// clearDeg нельзя: pending ниже вернёт флаг (иначе
 						// потерялся бы обратный возврат на исходник)
 						acts[g.ID] = action{iface: pol.Iface}
@@ -506,9 +521,14 @@ func (e *Engine) checkGroupPolicies() {
 				pending[g.ID] = store.DegradedGroup{OrigIface: g.Interface, Mode: store.PolicyDirect}
 			}
 		case store.PolicyIface:
-			if pol.Iface != "" && pol.Iface != g.Interface && g.Enable && e.groupIPv6CandidateReady(pol.Iface, g) {
-				acts[g.ID] = action{iface: pol.Iface}
-				pending[g.ID] = store.DegradedGroup{OrigIface: g.Interface, Mode: store.PolicyIface}
+			if pol.Iface != "" && pol.Iface != g.Interface && g.Enable {
+				if move, last := e.v6Failover(pol.Iface, g); move {
+					if last {
+						e.logLastChance("policy", pol.Iface, g)
+					}
+					acts[g.ID] = action{iface: pol.Iface}
+					pending[g.ID] = store.DegradedGroup{OrigIface: g.Interface, Mode: store.PolicyIface}
+				}
 			}
 		}
 	}
@@ -601,8 +621,12 @@ func (e *Engine) restoreDegraded(dev string) bool {
 				restored[groups[i].ID] = true
 				continue
 			}
-			if !e.groupIPv6CandidateReady(d.OrigIface, groups[i]) {
+			move, last := e.v6Restore(d.OrigIface, groups[i].Interface, groups[i])
+			if !move {
 				continue
+			}
+			if last {
+				e.logLastChance("policy", d.OrigIface, groups[i])
 			}
 			groups[i].Interface = d.OrigIface
 			restored[groups[i].ID] = true
@@ -673,9 +697,13 @@ func (e *Engine) restoreGroups(p store.Pool, s *store.PoolState) bool {
 			if !enable[g.ID] || g.Enable {
 				continue
 			}
-			if !e.groupIPv6CandidateReady(p.DeviceName(), *g) {
+			move, last := e.v6Failover(p.DeviceName(), *g)
+			if !move {
 				pending = append(pending, g.ID)
 				continue
+			}
+			if last {
+				e.logLastChance(p.Name, p.DeviceName(), *g)
 			}
 			g.Enable = true
 			restored = append(restored, g.ID)

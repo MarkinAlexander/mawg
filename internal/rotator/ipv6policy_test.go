@@ -1,6 +1,7 @@
 package rotator
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -50,7 +51,7 @@ func TestIPv6GroupPolicySwitchesOnlyThatGroupToCapableBackup(t *testing.T) {
 	}
 }
 
-func TestRestoreDisabledIPv6GroupWaitsForRouteAndProbe(t *testing.T) {
+func TestRestoreDisabledIPv6GroupWaitsForRouteData(t *testing.T) {
 	mt, mtURL := newGroupsMT(t, magitrickle.Group{
 		ID: "g1", Name: "ipv6", Interface: "nwg2", Enable: false,
 		IpOverride: &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{{
@@ -59,44 +60,139 @@ func TestRestoreDisabledIPv6GroupWaitsForRouteAndProbe(t *testing.T) {
 	})
 	st, fb, cl := setup(t, store.FallbackDirect)
 	p := st.Store.Pools()[0]
-	p.Settings.ProbeV6 = &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "2001:4860:4860::8844"}
-	if err := st.Store.UpdatePool(p.Name, p.Settings); err != nil {
-		t.Fatal(err)
+	st.Store.MutateState(p.Name, func(state *store.PoolState) {
+		state.DisabledGroups = []string{"g1"}
+	})
+	fb.IPv6RoutesErr = errors.New("boom")
+	e := newEngine(st.Store, fb, cl, mtURL)
+
+	// нет снапшота маршрутов - решения нет, группа ждёт (слово
+	// владельца 17.12.2026: последним шансом переводят только по
+	// доказанному отсутствию v6)
+	if e.restoreGroups(p, st.Store.State(p.Name)) {
+		t.Fatal("restore must stay pending while the route snapshot is unavailable")
 	}
+	if mt.group("g1").Enable {
+		t.Fatal("IPv6 group was enabled without any route data")
+	}
+	if got := st.Store.State(p.Name).DisabledGroups; len(got) != 1 || got[0] != "g1" {
+		t.Fatalf("disabled group state must remain pending, got %v", got)
+	}
+}
+
+func TestRestoreDisabledIPv6GroupLastChanceOnV4OnlyPool(t *testing.T) {
+	// пул ожил без v6: выключенная группа мертва целиком, живой v4 для
+	// остальных подсетей лучше (слово владельца 17.12.2026) - включаем
+	// последним шансом, привязка при этом деактивируется
+	mt, mtURL := newGroupsMT(t, magitrickle.Group{
+		ID: "g1", Name: "ipv6", Interface: "nwg2", Enable: false,
+		IpOverride: &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{{
+			Sources: []string{"149.154.175.100/32"}, Target: "2001:4860:4860::8888",
+		}}},
+	})
+	st, fb, cl := setup(t, store.FallbackDirect)
+	p := st.Store.Pools()[0]
 	st.Store.MutateState(p.Name, func(state *store.PoolState) {
 		state.DisabledGroups = []string{"g1"}
 	})
 	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("2001:4860::/32 dev tun9")
 	e := newEngine(st.Store, fb, cl, mtURL)
 
-	if e.restoreGroups(p, st.Store.State(p.Name)) {
-		t.Fatal("restore must stay pending while the pool has no IPv6 route to the group target")
-	}
-	if mt.group("g1").Enable {
-		t.Fatal("IPv6 group was enabled before its route was restored")
-	}
-	if got := st.Store.State(p.Name).DisabledGroups; len(got) != 1 || got[0] != "g1" {
-		t.Fatalf("disabled group state must remain pending, got %v", got)
-	}
-
-	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("2001:4860::/32 dev nwg2")
-	fb.DeviceProbe["nwg2"] = fake.DevProbe{OK: true, RTTms: 20}
-	e.invalidateIPv6Routes()
-	e.refreshPoolProbeV6(p)
-	deadline := time.Now().Add(2 * time.Second)
-	for e.ipv6GroupStatus("nwg2", mt.group("g1")) != IPv6StatusOK && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := e.ipv6GroupStatus("nwg2", mt.group("g1")); got != IPv6StatusOK {
-		t.Fatalf("IPv6 status did not become %q; got %q", IPv6StatusOK, got)
-	}
 	if !e.restoreGroups(p, st.Store.State(p.Name)) {
-		t.Fatal("restore should complete after the pool has working IPv6")
+		t.Fatal("v4-only pool is a last chance: restore must complete")
 	}
 	if !mt.group("g1").Enable {
-		t.Fatal("group was not enabled after IPv6 recovered")
+		t.Fatal("group stayed disabled on a live v4-only pool")
 	}
 	if got := st.Store.State(p.Name).DisabledGroups; len(got) != 0 {
-		t.Fatalf("disabled group state was not cleared after restore: %v", got)
+		t.Fatalf("disabled group state was not cleared: %v", got)
+	}
+}
+
+func TestRestoreDegradedKeepsV6BackupUntilBothSidesBroken(t *testing.T) {
+	// группа на v6-готовом запасном: исходник без рабочего v6 её не
+	// забирает (привязка живёт на запасном); когда и запасной без v6 -
+	// возвращают последним шансом, терять привязку нечего
+	mt, mtURL := newGroupsMT(t, magitrickle.Group{
+		ID: "g1", Name: "ipv6", Interface: "tun9", Enable: true,
+		IpOverride: &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{{
+			Sources: []string{"149.154.175.100/32"}, Target: "2001:4860:4860::8888",
+		}}},
+	})
+	st, fb, cl := setup(t, store.FallbackDirect)
+	policy := store.GroupPolicy{OnDead: store.PolicyIface, Iface: "tun9"}
+	if err := st.SetGroupPolicy("g1", &policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceMode("tun9", store.IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceProbeV6("tun9", &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "2001:4860:4860::8844"}); err != nil {
+		t.Fatal(err)
+	}
+	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("2001:4860::/32 dev tun9")
+	fb.TunnelsOverride = []platform.SlotInfo{{Device: "tun9", LinkUp: true}}
+	fb.DeviceProbe["tun9"] = fake.DevProbe{OK: true, RTTms: 40}
+	st.Store.MutateDegraded(func(m map[string]store.DegradedGroup) {
+		m["g1"] = store.DegradedGroup{OrigIface: "nwg2", Mode: store.PolicyIface}
+	})
+	e := newEngine(st.Store, fb, cl, mtURL)
+	e.checkPool("proton")
+	e.refreshProbeStatus("tun9")
+	waitForIPv6Status(t, e, "tun9", IPv6StatusOK)
+
+	if e.restoreDegraded("nwg2") {
+		t.Fatal("degraded group must stay on the v6-capable backup while the original has no IPv6")
+	}
+	if got := mt.group("g1").Interface; got != "tun9" {
+		t.Fatalf("group was taken from a working v6 backup to a v4-only original: %q", got)
+	}
+
+	fb.IPv6RoutesOverride = nil
+	e.invalidateIPv6Routes()
+	if !e.restoreDegraded("nwg2") {
+		t.Fatal("both sides without v6: restore must complete as a last chance")
+	}
+	if got := mt.group("g1").Interface; got != "nwg2" {
+		t.Fatalf("group was not returned to the original when no side had v6: %q", got)
+	}
+	if _, ok := st.Store.DegradedGroups()["g1"]; ok {
+		t.Fatal("degraded flag was not cleared after the last-chance restore")
+	}
+}
+
+func TestSuspendGroupsLastChanceOnV4OnlyPolicyBackup(t *testing.T) {
+	// запасной интерфейс без v6: раньше группа оставалась на мёртвом
+	// основном и умирала целиком, теперь перевод выполняется последним
+	// шансом (слово владельца 17.12.2026)
+	mt, mtURL := newGroupsMT(t, magitrickle.Group{
+		ID: "g1", Name: "ipv6", Interface: "nwg2", Enable: true,
+		IpOverride: &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{{
+			Sources: []string{"149.154.175.100/32"}, Target: "2001:4860:4860::8888",
+		}}},
+	})
+	st, fb, cl := setup(t, store.FallbackDirect)
+	policy := store.GroupPolicy{OnDead: store.PolicyIface, Iface: "tun9"}
+	if err := st.SetGroupPolicy("g1", &policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetIfaceMode("tun9", store.IfaceExternal); err != nil {
+		t.Fatal(err)
+	}
+	fb.IPv6RoutesOverride = platform.ParseIPv6Routes("2001:4860::/32 dev nwg2")
+	fb.TunnelsOverride = []platform.SlotInfo{{Device: "tun9", LinkUp: true}}
+	e := newEngine(st.Store, fb, cl, mtURL)
+	e.checkPool("proton")
+
+	e.suspendGroups(st.Store.Pools()[0])
+	if got := mt.group("g1").Interface; got != "tun9" {
+		t.Fatalf("v4-only backup must be used as a last chance: interface=%q", got)
+	}
+	if !mt.group("g1").Enable {
+		t.Fatal("last-chance switch must keep the group enabled")
+	}
+	dg, ok := st.Store.DegradedGroups()["g1"]
+	if !ok || dg.OrigIface != "nwg2" {
+		t.Fatalf("degraded flag missing or wrong: %+v (ok=%v)", dg, ok)
 	}
 }

@@ -5,6 +5,7 @@ package rotator
 // после каждого кулдауна переприменяется и забирает группы набора.
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -341,7 +342,10 @@ func TestBundleForeignTunnelTrustHysteresis(t *testing.T) {
 	}
 }
 
-func TestBundleDoesNotMoveIPv6GroupToIncapableMember(t *testing.T) {
+func TestBundleMovesIPv6GroupToV4OnlyMemberAsLastChance(t *testing.T) {
+	// участник без маршрута под цель группы больше не блокирует перевод:
+	// набор целиком уходит на него последним шансом, привязка при этом
+	// деактивируется (слово владельца 17.12.2026)
 	mt, mtURL := newGroupsMT(t, magitrickle.Group{
 		ID: "g1", Name: "ipv6", Interface: "nwg7", Enable: true,
 		IpOverride: &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{{
@@ -357,10 +361,78 @@ func TestBundleDoesNotMoveIPv6GroupToIncapableMember(t *testing.T) {
 	})
 
 	c.e.switchBundle(bundle, "nwg5")
+	if got := mt.group("g1").Interface; got != "nwg5" {
+		t.Fatalf("v4-only member must be used as a last chance: group stayed on %q", got)
+	}
+	if got := c.st.BundleState(bundle.Name).Member; got != "nwg5" {
+		t.Fatalf("bundle state must follow the last-chance switch: %q", got)
+	}
+}
+
+func TestBundleDoesNotMoveIPv6GroupWithoutRouteData(t *testing.T) {
+	// снапшота маршрутов нет - решать нельзя: перевод блокируется, как
+	// и раньше (последний шанс - только по доказанному отсутствию v6)
+	mt, mtURL := newGroupsMT(t, magitrickle.Group{
+		ID: "g1", Name: "ipv6", Interface: "nwg7", Enable: true,
+		IpOverride: &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{{
+			Sources: []string{"149.154.175.100/32"}, Target: "2001:4860:4860::8888",
+		}}},
+	})
+	c := newBundleCase(t, func(fb *fake.Fake) platform.Backend { return fb })
+	c.e = newEngine(c.st, c.fb, c.cl, mtURL)
+	c.fb.IPv6RoutesErr = errors.New("boom")
+	bundle := c.st.Bundles()[0]
+	c.st.MutateBundleState(bundle.Name, func(state *store.BundleState) {
+		state.Member = "nwg7"
+	})
+
+	c.e.switchBundle(bundle, "nwg5")
 	if got := mt.group("g1").Interface; got != "nwg7" {
-		t.Fatalf("bundle moved IPv6 group to a member without its route: %q", got)
+		t.Fatalf("bundle moved IPv6 group without route data: %q", got)
 	}
 	if got := c.st.BundleState(bundle.Name).Member; got != "nwg7" {
-		t.Fatalf("bundle state changed despite the IPv6 incompatibility: %q", got)
+		t.Fatalf("bundle state changed despite missing route data: %q", got)
+	}
+}
+
+func TestBundlePrefersV6ReadyMemberOverHealthyV4OnlyCurrent(t *testing.T) {
+	// оба участника живы; приоритетный (первый в наборе) без v6, запасной
+	// с рабочим v6: группы забирает запасной - привязка важнее порядка
+	// (слово владельца 17.12.2026)
+	mt, mtURL := newGroupsMT(t, magitrickle.Group{
+		ID: "g1", Name: "ipv6", Interface: "nwg7", Enable: true,
+		IpOverride: &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{{
+			Sources: []string{"149.154.175.100/32"}, Target: "2001:4860:4860::8888",
+		}}},
+	})
+	c := newBundleCase(t, func(fb *fake.Fake) platform.Backend { return fb })
+	c.e = newEngine(c.st, c.fb, c.cl, mtURL)
+	c.confirm("primary")
+	c.confirm("backup")
+	// v6-готовый запасной: проба пула + маршрут до цели
+	bp, ok := c.st.Pool("backup")
+	if !ok {
+		t.Fatal("нет пула backup")
+	}
+	bp.Settings.ProbeV6 = &store.ProbeConfig{Type: store.ProbeTypeICMP, Target: "2001:4860:4860::8844"}
+	if err := c.st.UpdatePool(bp.Name, bp.Settings); err != nil {
+		t.Fatal(err)
+	}
+	c.fb.DeviceProbe["nwg5"] = fake.DevProbe{OK: true, RTTms: 30}
+	c.fb.IPv6RoutesOverride = platform.ParseIPv6Routes("2001:4860::/32 dev nwg5")
+	c.fb.TunnelsOverride = []platform.SlotInfo{{Device: "nwg5", LinkUp: true}}
+	c.e.invalidateIPv6Routes()
+	c.e.refreshPoolProbeV6(bp)
+	deadline := time.Now().Add(2 * time.Second)
+	for c.e.ipv6GroupStatus("nwg5", mt.group("g1")) != IPv6StatusOK && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := c.e.ipv6GroupStatus("nwg5", mt.group("g1")); got != IPv6StatusOK {
+		t.Fatalf("ipv6 статус nwg5 не стал ok: %q", got)
+	}
+	bundle := c.st.Bundles()[0]
+
+	if sel := c.e.pickMember(bundle, []magitrickle.Group{mt.group("g1")}, c.e.bundleSlots(), c.e.healthRules(), false, map[string]bool{}); sel != "nwg5" {
+		t.Fatalf("v6-ready backup must win over the healthy v4-only primary: %q", sel)
 	}
 }
