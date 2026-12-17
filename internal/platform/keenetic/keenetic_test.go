@@ -304,6 +304,39 @@ func TestApplySkipsIPv6PinWithoutV6Targets(t *testing.T) {
 	}
 }
 
+// прод-Кинетик 17.12: ndm отвечает argument parse error на очистку
+// устаревшего ::/0 - Apply обязан продолжить и дойти до save
+func TestApplyToleratesStaleV6ClearRejection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"Wireguard0","wireguard":{"peer":[]}}`))
+	}))
+	defer server.Close()
+	oldBase := rciBase
+	rciBase = server.URL
+	t.Cleanup(func() { rciBase = oldBase })
+	var commands []string
+	b := &Backend{ndmcFn: func(command string) (string, error) {
+		commands = append(commands, command)
+		if strings.HasSuffix(command, "no allow-ips ::/0") {
+			return command, errors.New(`argument parse error.`)
+		}
+		return "", nil
+	}}
+	err := b.Apply(store.Pool{
+		Name:     "test",
+		Settings: store.PoolSettings{KeeneticSlot: "Wireguard0"},
+	}, wgconf.Config{
+		PrivateKey: "PRIVATE",
+		Peer:       wgconf.Peer{PublicKey: "PUB", EndpointHost: "192.0.2.1", EndpointPort: 51820},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commands) == 0 || commands[len(commands)-1] != "system configuration save" {
+		t.Fatalf("apply aborted on stale ::/0 clear rejection; commands: %v", commands)
+	}
+}
+
 func TestApplyFailsClosedWhenExistingPeerStateCannotBeRead(t *testing.T) {	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))

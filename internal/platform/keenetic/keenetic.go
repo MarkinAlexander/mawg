@@ -631,8 +631,14 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 		steps = append(steps, "ip route "+pool.Settings.ProbeHost+" 255.255.255.255 "+slot+" auto")
 	}
 	steps = append(steps, "system configuration save")
+	soft := staleV6ClearStep(peer)
 	for _, s := range steps {
 		if _, err := b.ndmc(s); err != nil {
+			// очистка устаревшего ::/0 не валид применение: часть прошивок
+			// не парсит аргумент (staleV6ClearStep)
+			if s == soft {
+				continue
+			}
 			return err
 		}
 	}
@@ -656,7 +662,7 @@ func (b *Backend) Apply(pool store.Pool, cfg wgconf.Config) error {
 }
 
 func allowedIPSteps(peer string, allowed []string) []string {
-	steps := []string{peer + " no allow-ips ::/0"}
+	steps := []string{staleV6ClearStep(peer)}
 	for _, raw := range allowed {
 		raw = strings.TrimSpace(raw)
 		ip, _, err := net.ParseCIDR(raw)
@@ -665,6 +671,17 @@ func allowedIPSteps(peer string, allowed []string) []string {
 		}
 	}
 	return steps
+}
+
+// staleV6ClearStep - очистка устаревшего ::/0 при переходе на v4-only
+// конфиг (bf0fc46). Шаг МЯГКИЙ при исполнении (см. Apply): ndm части
+// прошивок отвечает argument parse error даже при живом ::/0 у пира -
+// сорванный Apply оставлял слот в полуприменённом состоянии и ронял
+// генерацию/ротацию конфигов (прод-Кинетик 17.12.2026). Висящий v6-
+// маршрут на v4-only туннеле безвреден: v6-проба честно уйдёт в
+// unreachable, а очистка дождётся прошивки, которая поймёт синтаксис.
+func staleV6ClearStep(peer string) string {
+	return peer + " no allow-ips ::/0"
 }
 
 // addressSteps - NDM-команды назначения адресов слота. Dual-stack:
