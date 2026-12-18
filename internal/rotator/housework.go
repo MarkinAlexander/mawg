@@ -230,6 +230,8 @@ func (e *Engine) rebindGroups(p store.Pool, targetDevice string) {
 // на несуществующий исходный интерфейс, прежде чем сбросится.
 const degStaleCycles = 3
 
+var debugBA = true
+
 // bindingAutopilot - автопилот привязки (слово владельца 19.12.2026:
 // порядок набора важнее v6, mawg не держит группу за v6-интерфейс).
 // Привязка с v6-целями: текущий интерфейс доказанно без рабочего v6 -
@@ -247,10 +249,11 @@ func (e *Engine) bindingAutopilot(groups []magitrickle.Group) {
 		}
 		was := suspended[g.ID]
 		if !ov.Enabled {
-			// выключена в MT: под нашим флагом - автоприостановка (или
-			// владелец подтвердил выключение - одно и то же), флаг держим;
-			// без флага - выключено пользователем, не трогаем
-			if was && e.v6FitOf(g.Interface, *g) == v6Ready {
+			// выключена в MT: под нашим флагом - автоприостановка; v6
+			// вернулся на интерфейсе (проба интерфейса, независимо от
+			// привязки) - возобновляем. Без флага - выключено
+			// пользователем, не трогаем
+			if was && e.bindingResumeReady(g.Interface) {
 				if err := e.setBindingEnabled(g, true); err == nil {
 					e.store.MutateBindingSuspended(g.ID, false)
 					e.store.LogEvent("policy", "binding", "группа "+g.Name+" ("+g.ID+"): появился IPv6 на "+g.Interface+", привязка возобновлена")
@@ -296,6 +299,15 @@ func (e *Engine) setBindingEnabled(g *magitrickle.Group, enabled bool) error {
 		}
 		return false
 	})
+}
+
+// bindingResumeReady - текущий интерфейс снова имеет рабочий IPv6.
+// Критерий - проба интерфейса по его цели (autoProbeV6 для туннелей без
+// явной), НЕ привязка: с приостановленной привязкой у группы нет
+// v6-целей в статусе, и цель-критерий зациклил бы автопилот
+// (suspend -> цели исчезли -> «здоров» -> resume -> ...).
+func (e *Engine) bindingResumeReady(device string) bool {
+	return e.ipv6ProbeStatus(device, e.ipv6ProbeForDevice(device)) == IPv6StatusOK
 }
 
 // clearStaleDegraded - флаг degraded с исчезнувшим исходным интерфейсом
@@ -507,7 +519,6 @@ func (e *Engine) checkGroupPolicies() {
 	if err != nil {
 		return
 	}
-	e.bindingAutopilot(groups)
 	degraded := e.store.DegradedGroups()
 	relevant := map[string]bool{}
 	for _, g := range groups {
@@ -722,6 +733,13 @@ func (e *Engine) checkGroupPolicies() {
 		if a.iface != "" {
 			e.store.LogEvent("policy", "degrade", "группа "+id+" переписана на "+a.iface)
 		}
+	}
+
+	// автопилот привязки - ПОСЛЕ политик, по свежему снапшоту: фейловер
+	// по живым v6-целям обязан отработать раньше приостановки, иначе
+	// приостановка убивает сигнал «цели без v6» и политика не срабатывает
+	if fresh, err := e.mt.GroupsWithRules(ctx); err == nil {
+		e.bindingAutopilot(fresh)
 	}
 }
 
