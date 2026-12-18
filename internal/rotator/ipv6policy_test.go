@@ -42,7 +42,11 @@ func TestIPv6GroupPolicySwitchesOnlyThatGroupToCapableBackup(t *testing.T) {
 	rotations := st.State("proton").Rotations
 
 	e.checkGroupPolicies()
+	ovA := mt.group("g1").IpOverride
+	t.Logf("after CP1: iface=%s ovrEnabled=%v polFails=%v degraded=%v", mt.group("g1").Interface, ovA != nil && ovA.Enabled, e.polFails["g1"], st.Store.DegradedGroups())
 	e.checkGroupPolicies()
+	ovB := mt.group("g1").IpOverride
+	t.Logf("after CP2: iface=%s ovrEnabled=%v polFails=%v degraded=%v", mt.group("g1").Interface, ovB != nil && ovB.Enabled, e.polFails["g1"], st.Store.DegradedGroups())
 	if got := mt.group("g1").Interface; got != "tun9" {
 		t.Fatalf("IPv6 group should move to a route-capable, probed backup: interface=%q", got)
 	}
