@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"net"
 	"os"
 	"time"
 
@@ -71,6 +72,15 @@ func (e *Engine) monitorMagitrickle() {
 	}
 	if e.now().Sub(e.mtSyncAt) >= time.Minute {
 		e.mtSyncAt = e.now()
+		// DNS-проба через MT: клин save-пути MT (прод-Кинетик 18-19.12)
+		// убивал DNS-листенеры 3553 при живом API - LAN DNS стоял, а mawg
+		// считал MT здоровым (API-пинг проходил) и не рестартил. Теперь
+		// мёртвый DNS = нездоровый MT (heal ниже).
+		if !e.mtDNSAlive() {
+			e.store.LogEvent("magitrickle", "monitor", "DNS-проба через MT не ответила - DNS-листенеры мертвы при живом API, перезапускаю демона")
+			e.healMagitrickle("monitor", time.Minute)
+			return
+		}
 		// усечение рантайма MT при живом API (сорванный массовый PUT):
 		// панели/каскады видят «групп нет», дисковый конфиг цел. Признак
 		// «группы точно были» берем из персистентного: наши каскады в
@@ -90,6 +100,27 @@ func (e *Engine) monitorMagitrickle() {
 		}
 		e.mt.RefreshShadow(ctx)
 	}
+}
+
+// mtDNSAlive - DNS-проба UDP-запросом к DNS-прокси MT (127.0.0.1:3553).
+// Ответ любой длины = прокси жив; таймаут/ошибка = листенер мёртв.
+func (e *Engine) mtDNSAlive() bool {
+	q := []byte{
+		0x1a, 0x2b, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x01, 'a', 0x00, 0x00, 0x01, 0x00, 0x01,
+	}
+	c, err := net.DialTimeout("udp", "127.0.0.1:3553", time.Second)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := c.Write(q); err != nil {
+		return false
+	}
+	buf := make([]byte, 512)
+	n, err := c.Read(buf)
+	return err == nil && n >= 12
 }
 
 func (e *Engine) suspendGroups(p store.Pool) {
