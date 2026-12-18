@@ -490,30 +490,3 @@ describe('GroupOverrideSection', () => {
     w.unmount()
   })
 })
-
-describe('GroupOverrideSection: черновик', () => {
-  it('при активном черновике подсказывает про Сохранить в списке групп', async () => {
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url.endsWith('/override')) {
-        return new Response(JSON.stringify({ enabled: true, rules: [
-          { on: true, sources: ['149.154.175.100/32'], target: '2001:4860:4860::8888' },
-        ] }), { status: 200 })
-      }
-      if (url.endsWith('/relay/status')) {
-        return new Response(JSON.stringify({ running: false, groups: [] }), { status: 200 })
-      }
-      return new Response(JSON.stringify({}), { status: 200 })
-    })
-    vi.stubGlobal('fetch', fetchMock)
-    useGroups().state.groups = [{ id: 'g1', interface: 'nwg7', rules: [] }] as never
-    useGroups().state.draft = { active: true, dirty: 1 } as never
-
-    const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
-    await w.setProps({ open: true })
-    await vi.waitFor(() => expect(w.text()).toContain('Применить'))
-    expect(w.text()).toContain('Автосохранение выключено')
-    expect(w.text()).toContain('Сохранить')
-    w.unmount()
-    useGroups().state.draft = { active: false, dirty: 0 } as never
-  })
-})

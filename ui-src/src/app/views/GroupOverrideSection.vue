@@ -47,6 +47,10 @@ const activeConnections = computed(() =>
 );
 
 const groupInterface = computed(() => groupsState.groups.find((g) => g.id === props.groupId)?.interface || '');
+// автопилот приостановил привязку на интерфейсе без v6 (слово владельца
+// 19.12.2026): в окне тумблер показывается включённым - привязка
+// «вооружена», ждёт v6
+const suspended = computed(() => groupsState.groups.find((g) => g.id === props.groupId)?.bindingSuspended === true);
 const ipv6Status = ref('unknown');
 const ipv6StatusTargets = ref('');
 function ipv6TargetsSignature(enabled: boolean, rules: { on?: boolean; target?: string }[]): string {
@@ -213,6 +217,11 @@ async function reload(): Promise<void> {
       `/mt/groups/${encodeURIComponent(props.groupId)}/override`,
     );
     enabled.value = !!st.enabled;
+    // автопилот держит привязку выключенной в MT до возврата v6 - для
+    // владельца это «вооружена, приостановлена», тумблер показывает вкл
+    if (!enabled.value && suspended.value) {
+      enabled.value = true;
+    }
     ipv6Status.value = st.ipv6Status || 'unknown';
     const rules = st.rules || [];
     ipv6StatusTargets.value = ipv6TargetsSignature(!!st.enabled, rules);
@@ -283,6 +292,16 @@ async function save(): Promise<void> {
     <UiSwitch
       v-model="enabled"
       label="Включить подмену для группы"
+    />
+    <UiBadge
+      v-if="suspended"
+      variant="warn"
+      text="приостановлена · нет IPv6"
+      tooltip="Привязка включена, но приостановлена автопилотом: у текущего интерфейса нет рабочего IPv6. При появлении v6 включится автоматически"
+    />
+    <UiHelp
+      v-if="suspended"
+      text="Сейчас перехват снят: трафик к целям идёт обычным маршрутом туннеля. Тумблер показывает вооружённое состояние - не выключайте его, чтобы привязка заработала при появлении v6."
     />
     <UiHelp
       text="Правила применяются MagiTrickle после «Применить»; при выключении перехват и listener снимаются. Обычная маршрутизация группы не затрагивается."
