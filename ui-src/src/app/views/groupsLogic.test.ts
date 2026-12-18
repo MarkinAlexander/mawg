@@ -318,13 +318,10 @@ describe('overrideChip', () => {
     expect(chip!.variant).toBe('ok');
     expect(chip!.tooltip).toContain('правил 3, активно 2');
   });
-  it('выключенная привязка: muted и пометка в тултипе', () => {
-    const chip = overrideChip(g({ ipOverride: { enabled: false, rules: [
+  it('выключенная привязка чипа не даёт вовсе', () => {
+    expect(overrideChip(g({ ipOverride: { enabled: false, rules: [
       { sources: ['1.2.3.4/32'], target: '::1' },
-    ] } }));
-    expect(chip!.variant).toBe('muted');
-    expect(chip!.text).toBe('привязка 1/1');
-    expect(chip!.tooltip).toContain('не исполняются');
+    ] } }))).toBeNull();
   });
 });
 

@@ -226,25 +226,25 @@ export function bindingBroken(g: GroupView): boolean {
 export const BINDING_BROKEN_TEXT = 'привязка деактивирована: IPv4 only';
 export const BINDING_BROKEN_HINT = 'перехватываемые адреса не работают: у интерфейса нет IPv6; соединения к ним умирают';
 
-// чип привязки IP на карточке группы (слово владельца 17.12.2026): группа
-// с правилами подмены видна сразу, ховер поясняет счётчики; окно правки
-// открывается кнопкой-цепочкой в строке группы. Пока привязка сломана
-// (интерфейс без v6) чип серый: ok читался бы как рабочая привязка.
-// Привязка применяется окном сразу и минует черновик (setGroupOverride),
+// чип привязки IP на карточке группы (слово владельца 17.12.2026):
+// ТОЛЬКО для включённой привязки - выключенная чипа не даёт вовсе
+// (правила сохранены в окне привязки, включишь - чип вернётся): чип
+// «привязка 11/11» при выключенной читался как рабочая функция, которой
+// нет (кейс владельца 19.12.2026). Пока привязка сломана (интерфейс без
+// v6) чип серый: ok читался бы как рабочая привязка. Привязка
+// применяется окном сразу и минует черновик (setGroupOverride),
 // поэтому payload всегда отражает исполняемое состояние
 export function overrideChip(g: GroupView): { text: string; variant: 'ok' | 'muted'; tooltip: string } | null {
   const ovr = g.ipOverride;
-  const rules = ovr?.rules || [];
+  if (!ovr?.enabled) return null;
+  const rules = ovr.rules || [];
   if (!rules.length) return null;
   const on = rules.filter((r) => r.on !== false).length;
-  const state = ovr?.enabled
-    ? `включено, правил ${rules.length}, активно ${on}`
-    : `выключена, правил ${rules.length} (не исполняются)`;
   const dead = bindingBroken(g);
   return {
     text: `привязка ${rules.length}/${on}`,
-    variant: ovr?.enabled && !dead ? 'ok' : 'muted',
-    tooltip: `Привязка IP - подмена адреса назначения: ${state}${dead ? '; ' + BINDING_BROKEN_HINT : ''}. Кнопка-цепочка в строке группы открывает окно правки`,
+    variant: dead ? 'muted' : 'ok',
+    tooltip: `Привязка IP - подмена адреса назначения: включено, правил ${rules.length}, активно ${on}${dead ? '; ' + BINDING_BROKEN_HINT : ''}. Кнопка-цепочка в строке группы открывает окно правки`,
   };
 }
 
