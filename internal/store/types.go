@@ -708,6 +708,10 @@ type StateFile struct {
 	Pools          map[string]*PoolState    `json:"pools"`
 	Bundles        map[string]*BundleState  `json:"bundles,omitempty"`
 	DegradedGroups map[string]DegradedGroup `json:"degradedGroups,omitempty"`
+	// BindingSuspended - привязка группы автоприостановлена: текущий
+	// интерфейс без рабочего IPv6 (слово владельца 19.12.2026 - порядок
+	// набора важнее v6, привязка включается сама при появлении v6)
+	BindingSuspended map[string]bool `json:"bindingSuspended,omitempty"`
 }
 
 type Event struct {

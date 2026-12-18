@@ -230,6 +230,74 @@ func (e *Engine) rebindGroups(p store.Pool, targetDevice string) {
 // на несуществующий исходный интерфейс, прежде чем сбросится.
 const degStaleCycles = 3
 
+// bindingAutopilot - автопилот привязки (слово владельца 19.12.2026:
+// порядок набора важнее v6, mawg не держит группу за v6-интерфейс).
+// Привязка с v6-целями: текущий интерфейс доказанно без рабочего v6 -
+// привязка приостанавливается (перехват снят, трафик к целям идёт
+// обычным маршрутом туннеля); v6 вернулся - привязка возобновляется
+// сама. Пользовательские выключения (MT enabled=false без нашего флага)
+// автопилотом не трогаются. noData - решений нет.
+func (e *Engine) bindingAutopilot(groups []magitrickle.Group) {
+	suspended := e.store.BindingSuspended()
+	for i := range groups {
+		g := &groups[i]
+		ov := g.IpOverride
+		if ov == nil {
+			continue
+		}
+		was := suspended[g.ID]
+		if !ov.Enabled {
+			// выключена в MT: под нашим флагом - автоприостановка (или
+			// владелец подтвердил выключение - одно и то же), флаг держим;
+			// без флага - выключено пользователем, не трогаем
+			if was && e.v6FitOf(g.Interface, *g) == v6Ready {
+				if err := e.setBindingEnabled(g, true); err == nil {
+					e.store.MutateBindingSuspended(g.ID, false)
+					e.store.LogEvent("policy", "binding", "группа "+g.Name+" ("+g.ID+"): появился IPv6 на "+g.Interface+", привязка возобновлена")
+				}
+			}
+			continue
+		}
+		if len(ipv6OverrideTargets(*g)) == 0 {
+			continue
+		}
+		switch e.v6FitOf(g.Interface, *g) {
+		case v6Broken:
+			if err := e.setBindingEnabled(g, false); err == nil {
+				e.store.MutateBindingSuspended(g.ID, true)
+				e.store.LogEvent("policy", "binding", "группа "+g.Name+" ("+g.ID+"): интерфейс "+g.Interface+" без рабочего IPv6, привязка приостановлена - вернётся автоматически")
+			}
+		case v6Ready:
+			if was {
+				if err := e.setBindingEnabled(g, true); err == nil {
+					e.store.MutateBindingSuspended(g.ID, false)
+					e.store.LogEvent("policy", "binding", "группа "+g.Name+" ("+g.ID+"): IPv6 на "+g.Interface+" вернулся, привязка возобновлена")
+				}
+			}
+		}
+	}
+}
+
+// setBindingEnabled - переключатель исполняемого состояния привязки в MT
+// (правила не трогаются, только Enabled).
+func (e *Engine) setBindingEnabled(g *magitrickle.Group, enabled bool) error {
+	return e.applyGroupChanges("binding:"+g.ID, func(groups []magitrickle.Group) bool {
+		for i := range groups {
+			if groups[i].ID != g.ID || groups[i].IpOverride == nil {
+				continue
+			}
+			ov := *groups[i].IpOverride
+			if ov.Enabled == enabled {
+				return false
+			}
+			ov.Enabled = enabled
+			groups[i].IpOverride = &ov
+			return true
+		}
+		return false
+	})
+}
+
 // clearStaleDegraded - флаг degraded с исчезнувшим исходным интерфейсом
 // (пул удалён, туннель чужого софта пропал) навсегда блокирует политику
 // группы: restore-ветка ждёт оживления исходника, failover-ветка
@@ -421,7 +489,6 @@ func (e *Engine) checkGroupPolicies() {
 	e.clearStaleDegraded()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-
 	for _, pool := range e.store.Pools() {
 		st := e.store.State(pool.Name)
 		if st.Mode == store.ModeFallback && st.SuspendPending && !e.wanDown() {
@@ -440,6 +507,7 @@ func (e *Engine) checkGroupPolicies() {
 	if err != nil {
 		return
 	}
+	e.bindingAutopilot(groups)
 	degraded := e.store.DegradedGroups()
 	relevant := map[string]bool{}
 	for _, g := range groups {

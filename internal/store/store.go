@@ -47,6 +47,46 @@ func (s *Store) MutateDegraded(fn func(map[string]DegradedGroup)) error {
 	return nil
 }
 
+// MutateBindingSuspended - флаг автоприостановки привязки группы.
+func (s *Store) MutateBindingSuspended(id string, suspended bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.BindingSuspended == nil {
+		s.state.BindingSuspended = map[string]bool{}
+	}
+	if suspended {
+		s.state.BindingSuspended[id] = true
+	} else {
+		delete(s.state.BindingSuspended, id)
+	}
+	data, err := json.Marshal(&s.state)
+	if err != nil {
+		return err
+	}
+	if string(data) == s.lastStateJSON {
+		return nil
+	}
+	if err := s.saveLocked(filepath.Join(s.base, "state.json"), &s.state); err != nil {
+		return err
+	}
+	s.lastStateJSON = string(data)
+	return nil
+}
+
+// BindingSuspended - группы с автоприостановленной привязкой (нет
+// рабочего IPv6 на текущем интерфейсе).
+func (s *Store) BindingSuspended() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]bool{}
+	for k, v := range s.state.BindingSuspended {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
+}
+
 func (s *Store) DegradedGroups() map[string]DegradedGroup {
 	s.mu.Lock()
 	defer s.mu.Unlock()

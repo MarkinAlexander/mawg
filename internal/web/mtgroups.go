@@ -220,11 +220,16 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 		// ipOverride с активными v6-целями и статусе без рабочего v6
 		// (слово владельца 17.12.2026)
 		Ipv6Status string `json:"ipv6Status,omitempty"`
+		// BindingSuspended - привязка автоприостановлена автопилотом:
+		// текущий интерфейс без рабочего IPv6, вернётся v6 - включится
+		// сама (слово владельца 19.12.2026)
+		BindingSuspended bool `json:"bindingSuspended,omitempty"`
 	}
 	policies := map[string]store.GroupPolicy{}
 	for id, p := range s.store.GroupPoliciesAll() {
 		policies[id] = p
 	}
+	bindingSuspended := s.store.BindingSuspended()
 	cascades := map[string]store.CascadeEntry{}
 	for _, c := range s.store.Cascades() {
 		cascades[c.Group] = c
@@ -275,6 +280,7 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 		} else {
 			gv.Ipv6Status = rotator.IPv6StatusUnknown
 		}
+		gv.BindingSuspended = bindingSuspended[g.ID]
 		seen[g.Interface] = true
 		out = append(out, gv)
 	}

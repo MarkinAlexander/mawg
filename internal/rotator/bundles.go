@@ -1,7 +1,6 @@
 package rotator
 
 import (
-	"context"
 	"fmt"
 	"time"
 
@@ -192,19 +191,13 @@ func (e *Engine) checkBundles(tick bool) {
 	// группы MT нужны выбору кандидата на v6-осознанность (17.12.2026):
 	// сорвалось чтение - наборы живут без v6-предпочтения, перевод
 	// заблокирует switchBundle
-	var groups []magitrickle.Group
-	if e.mt != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		groups, _ = e.mt.GroupsWithRules(ctx)
-		cancel()
-	}
 	slots, rules := e.bundleSlots(), e.healthRules()
 	live := map[string]bool{}
 	for _, b := range bundles {
 		if len(b.Members) == 0 || len(b.Groups) == 0 {
 			continue
 		}
-		if sel := e.pickMember(b, groups, slots, rules, tick, live); sel != "" {
+		if sel := e.pickMember(b, slots, rules, tick, live); sel != "" {
 			e.switchBundle(b, sel)
 		}
 	}
@@ -215,18 +208,15 @@ func (e *Engine) checkBundles(tick bool) {
 	}
 }
 
-// pickMember - порядок выбора (слово владельца 17.12.2026): доверенный
-// v6-готовый участник первым, v4-only - последним шансом; текущего
-// держим, пока среди доверенных нет строго лучшего по готовности v6.
+// pickMember - порядок выбора: первый доверенный по порядку набора;
+// иначе текущий, пока не набрал порог отказов; иначе первый живой -
+// раз текущий мёртв, лучше хоть какой-то туннель. Порядок набора -
+// закон владельца (19.12.2026): v6-приоритет участников в наборах
+// отсутствует, привязкой управляет автопилот (bindingAutopilot).
 // Пусто - живых нет, группы не трогаем.
-func (e *Engine) pickMember(b store.Bundle, groups []magitrickle.Group, slots []platform.SlotInfo, rules healthRules, tick bool, live map[string]bool) string {
+func (e *Engine) pickMember(b store.Bundle, slots []platform.SlotInfo, rules healthRules, tick bool, live map[string]bool) string {
 	cur := e.store.BundleState(b.Name).Member
-	ids := map[string]bool{}
-	for _, id := range b.Groups {
-		ids[id] = true
-	}
 	states := make([]MemberState, len(b.Members))
-	fits := make([]v6Fit, len(b.Members))
 	trust := make([]*bundleTrust, len(b.Members))
 	for i, m := range b.Members {
 		key := b.Name + "/" + m
@@ -237,48 +227,31 @@ func (e *Engine) pickMember(b store.Bundle, groups []magitrickle.Group, slots []
 			e.bundleTrust[key] = trust[i]
 		}
 		states[i] = e.memberState(m, slots, e.deviceProbe)
-		// готовность v6 - по устройству участника, не по ключу набора
-		// (ключ - имя пула, в маршрутах его нет)
-		fits[i] = e.bundleFit(states[i].Device, ids, groups)
 		if tick {
 			trust[i].observe(states[i], rules)
 		}
 	}
-	rankOf := func(i int) int { return v6FitRank(fits[i]) }
-	bestIdx, bestRank, firstTrustedIdx, curIdx, held := -1, v6FitRank(v6NoData)+1, -1, -1, false
+	held, first := false, ""
 	for i := range b.Members {
 		ms, tr := states[i], trust[i]
 		if ms.OK && tr.fails < rules.failCycles {
-			// равный ранг не вытесняет: внутри ранга строгий порядок набора
-			if r := rankOf(i); r < bestRank {
-				bestIdx, bestRank = i, r
-			}
-			if firstTrustedIdx < 0 {
-				firstTrustedIdx = i
-			}
+			return ms.Device
 		}
 		if ms.Device == cur {
-			curIdx = i
 			held = !ms.down && (ms.OK || tr.fails < rules.failCycles)
+			if held {
+				break
+			}
+			continue
+		}
+		if ms.OK && first == "" {
+			first = ms.Device
 		}
 	}
-	// позиционное правило прежнее: текущий держится, только если он в
-	// порядке набора раньше первого доверенного и его ранг не хуже
-	// лучшего; строго лучший по v6 кандидат перехватывает и у держимого
-	if curIdx >= 0 && held && (firstTrustedIdx < 0 ||
-		(curIdx < firstTrustedIdx && rankOf(curIdx) <= bestRank)) {
+	if held {
 		return cur
 	}
-	if bestIdx >= 0 {
-		return states[bestIdx].Device
-	}
-	// доверенных нет, текущий мёртв - лучше хоть какой-то живой
-	for i := range b.Members {
-		if i != curIdx && states[i].OK {
-			return states[i].Device
-		}
-	}
-	return ""
+	return first
 }
 
 func (e *Engine) CheckBundlesNow() {
@@ -292,22 +265,7 @@ func (e *Engine) switchBundle(b store.Bundle, device string) {
 			inBundle[id] = true
 		}
 		var moved []string
-		blocked, lastChance := false, false
 		err := e.applyGroupChanges("bundle:"+b.Name, func(groups []magitrickle.Group) bool {
-			for i := range groups {
-				if !inBundle[groups[i].ID] {
-					continue
-				}
-				switch e.v6FitOf(device, groups[i]) {
-				case v6NoData:
-					// статуса нет (нет снапшота маршрутов) - переводить
-					// вслепую нельзя, ждём как раньше
-					blocked = true
-					return false
-				case v6Broken:
-					lastChance = true
-				}
-			}
 			changed := false
 			for i := range groups {
 				if inBundle[groups[i].ID] && groups[i].Interface != device {
@@ -318,13 +276,10 @@ func (e *Engine) switchBundle(b store.Bundle, device string) {
 			}
 			return changed
 		})
-		if err != nil || blocked {
+		if err != nil {
 			return
 		}
 		if len(moved) > 0 {
-			if lastChance {
-				e.store.LogEvent("bundle:"+b.Name, "switch", "перевод на "+device+" последним шансом: интерфейс без рабочего IPv6, привязка групп деактивирована (IPv4 only)")
-			}
 			e.store.LogEvent("bundle:"+b.Name, "switch", "member -> "+device+", groups: "+fmt.Sprint(moved))
 		}
 	}

@@ -231,10 +231,18 @@ export const BINDING_BROKEN_HINT = 'перехватываемые адреса 
 // (правила сохранены в окне привязки, включишь - чип вернётся): чип
 // «привязка 11/11» при выключенной читался как рабочая функция, которой
 // нет (кейс владельца 19.12.2026). Пока привязка сломана (интерфейс без
-// v6) чип серый: ok читался бы как рабочая привязка. Привязка
+// v6) чип серый: ok читался бы как рабочая привязка. Приостановленная
+// автопилотом - жёлтая с пометкой «нет IPv6»: вернётся сама. Привязка
 // применяется окном сразу и минует черновик (setGroupOverride),
 // поэтому payload всегда отражает исполняемое состояние
-export function overrideChip(g: GroupView): { text: string; variant: 'ok' | 'muted'; tooltip: string } | null {
+export function overrideChip(g: GroupView): { text: string; variant: 'ok' | 'muted' | 'warn'; tooltip: string } | null {
+  if (g.bindingSuspended) {
+    return {
+      text: 'привязка приостановлена · нет IPv6',
+      variant: 'warn',
+      tooltip: 'Привязка включена, но приостановлена автопилотом: у текущего интерфейса нет рабочего IPv6, перехват снят - трафик к целям идёт обычным маршрутом туннеля. При появлении v6 включится автоматически',
+    };
+  }
   const ovr = g.ipOverride;
   if (!ovr?.enabled) return null;
   const rules = ovr.rules || [];

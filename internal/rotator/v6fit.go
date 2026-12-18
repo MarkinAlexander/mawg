@@ -62,35 +62,3 @@ func (e *Engine) v6Restore(target, cur string, g magitrickle.Group) (move, lastC
 func (e *Engine) logLastChance(pool, device string, g magitrickle.Group) {
 	e.store.LogEvent(pool, "policy", "группа "+g.Name+" ("+g.ID+") переведена на "+device+" последним шансом: интерфейс без рабочего IPv6, привязка деактивирована (IPv4 only)")
 }
-
-// bundleFit - готовность устройства для набора целиком: набор
-// переключает все свои группы разом, решает худший статус по группам
-// набора.
-func (e *Engine) bundleFit(device string, ids map[string]bool, groups []magitrickle.Group) v6Fit {
-	fit := v6Ready
-	for i := range groups {
-		if !ids[groups[i].ID] {
-			continue
-		}
-		switch f := e.v6FitOf(device, groups[i]); f {
-		case v6NoData:
-			return v6NoData
-		case v6Broken:
-			fit = v6Broken
-		}
-	}
-	return fit
-}
-
-// v6FitRank - порядок предпочтения кандидатов: сначала v6-готовые,
-// затем v4-only (последний шанс), затем неизвестные.
-func v6FitRank(f v6Fit) int {
-	switch f {
-	case v6Ready:
-		return 0
-	case v6Broken:
-		return 1
-	default:
-		return 2
-	}
-}
