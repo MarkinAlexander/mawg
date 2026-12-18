@@ -234,6 +234,12 @@ func (s *Server) setGroupOverride(r *http.Request, id string, ov *magitrickle.Gr
 	}
 	if found {
 		s.syncDraftGroup(r.Context(), id)
+		// пользователь выключил привязку руками: снять флаг
+		// автоприостановки, иначе автопилот включит её обратно при
+		// возврате v6 на интерфейсе
+		if !ov.Enabled {
+			s.store.MutateBindingSuspended(id, false)
+		}
 	}
 	return found, added, nil
 }
