@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"os"
 	"time"
 
 	"mawg/internal/magitrickle"
@@ -247,7 +248,16 @@ func (e *Engine) bindingAutopilot(groups []magitrickle.Group) {
 		if ov == nil {
 			continue
 		}
+		if !e.store.GroupPolicy(g.ID).Default() {
+			// группа под политикой (onDead=iface): v6-смерть целей ведёт
+			// v6Failover - увод на запасной с рабочим v6 (17.12); подвесить
+			// привязку здесь значило бы спрятать сигнал от политики
+			continue
+		}
 		was := suspended[g.ID]
+		if debugBA {
+			fmt.Fprintf(os.Stderr, "BA: g=%s iface=%s en=%v was=%v fit=%d targets=%d\n", g.ID, g.Interface, ov.Enabled, was, e.v6FitOf(g.Interface, *g), len(ipv6OverrideTargets(*g)))
+		}
 		if !ov.Enabled {
 			// выключена в MT: под нашим флагом - автоприостановка; v6
 			// вернулся на интерфейсе (проба интерфейса, независимо от
@@ -520,6 +530,12 @@ func (e *Engine) checkGroupPolicies() {
 		return
 	}
 	degraded := e.store.DegradedGroups()
+	// автопилот привязки - до политик и до раннего return на тихих
+	// тиках, на КОПИИ среза: приостановка не должна прятать v6-цели от
+	// policy-фейловера (он обязан видеть непригодный интерфейс)
+	auto := make([]magitrickle.Group, len(groups))
+	copy(auto, groups)
+	e.bindingAutopilot(auto)
 	relevant := map[string]bool{}
 	for _, g := range groups {
 		if !e.store.GroupPolicy(g.ID).Default() {
@@ -738,9 +754,6 @@ func (e *Engine) checkGroupPolicies() {
 	// автопилот привязки - ПОСЛЕ политик, по свежему снапшоту: фейловер
 	// по живым v6-целям обязан отработать раньше приостановки, иначе
 	// приостановка убивает сигнал «цели без v6» и политика не срабатывает
-	if fresh, err := e.mt.GroupsWithRules(ctx); err == nil {
-		e.bindingAutopilot(fresh)
-	}
 }
 
 // restoreDegraded возвращает политики-группы на исходный интерфейс,
