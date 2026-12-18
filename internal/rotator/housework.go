@@ -248,10 +248,12 @@ func (e *Engine) bindingAutopilot(groups []magitrickle.Group) {
 		if ov == nil {
 			continue
 		}
-		if !e.store.GroupPolicy(g.ID).Default() {
-			// группа под политикой (onDead=iface): v6-смерть целей ведёт
-			// v6Failover - увод на запасной с рабочим v6 (17.12); подвесить
-			// привязку здесь значило бы спрятать сигнал от политики
+		if !e.store.GroupPolicy(g.ID).Default() && !e.bundleGroupIDs()[g.ID] {
+			// группа под политикой вне набора (onDead=iface): v6-смерть
+			// целей ведёт v6Failover - увод на запасной с рабочим v6
+			// (17.12); подвесить привязку здесь значило бы спрятать сигнал
+			// от политики. Наборные группы - наоборот: движение владеет
+			// набор (порядок - закон), а привязкой управляет автопилот
 			continue
 		}
 		was := suspended[g.ID]
