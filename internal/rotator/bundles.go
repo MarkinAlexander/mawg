@@ -1,6 +1,7 @@
 package rotator
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -183,13 +184,7 @@ func (e *Engine) BundleMemberStates(members []string) map[string]MemberState {
 func (e *Engine) checkBundles(tick bool) {
 	e.monitorMagitrickle()
 	bundles := e.store.Bundles()
-	slots := e.bundleSlots()
-	// группы с адресами DC Telegram выбирают туннель сами (18.12.2026:
-	// туннель генерически жив, MTProto к DC рвётся): общий выбор набора
-	// их не трогает - иначе каждый тик возвращал бы их на первого живого.
-	// Пробы - до замка: применение конфига при ротации пула держит actMu до
-	// минуты, и проход чекера растягивался вдвое (прод 19.12)
-	moves, managed := e.checkTelegram(bundles, slots, tick)
+	managed := e.tgManagedGroups()
 	plainOf := func(b store.Bundle) []string {
 		plain := make([]string, 0, len(b.Groups))
 		for _, id := range b.Groups {
@@ -199,9 +194,8 @@ func (e *Engine) checkBundles(tick bool) {
 		}
 		return plain
 	}
-	// замок нужен только писать: без переводов и обычных групп набор
-	// полностью ведётся чекером
-	needLock := len(moves) > 0
+	// без обычных групп набор полностью ведётся чекером - замок не нужен
+	needLock := false
 	for _, b := range bundles {
 		if len(b.Members) > 0 && len(plainOf(b)) > 0 {
 			needLock = true
@@ -212,10 +206,7 @@ func (e *Engine) checkBundles(tick bool) {
 	}
 	e.actMu.Lock()
 	defer e.actMu.Unlock()
-	if len(moves) > 0 {
-		e.tgApply(moves)
-	}
-	rules := e.healthRules()
+	slots, rules := e.bundleSlots(), e.healthRules()
 	live := map[string]bool{}
 	for _, b := range bundles {
 		plain := plainOf(b)
@@ -287,7 +278,47 @@ func (e *Engine) CheckBundlesNow() {
 // при ротации пула держит замок движка до минуты, и ручной запуск из панели
 // висел всё это время (прод 19.12: PUT набора 25-75с). Срабатывает, как
 // только замок освободится - так же, как ждал бы вызов с ожиданием.
-func (e *Engine) CheckBundlesSoon() { go e.checkBundles(false) }
+func (e *Engine) CheckBundlesSoon() {
+	e.tgWake()
+	go e.checkBundles(false)
+}
+
+// tgEvery - период чекера Telegram. Var: тесты ужимают.
+var tgEvery = time.Minute
+
+// setTGEvery - период чекера (тесты).
+func setTGEvery(d time.Duration) { tgEvery = d }
+
+// tgLoop - чекер Telegram в своей горутине. Раньше он ходил внутри домашки
+// основного цикла, а там же применяются ротации пулов (до минуты на
+// конфиг): проход чекера ждал их, и пауза между пробами доходила до 20
+// минут (прод 20.12). Пробы - без замка движка, перевод групп - под ним.
+func (e *Engine) tgLoop(ctx context.Context) {
+	t := time.NewTicker(tgEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			e.tgPass(true)
+		case <-e.tgKick:
+			e.tgPass(false)
+		}
+	}
+}
+
+// tgPass - один проход чекера: пробы и решения.
+func (e *Engine) tgPass(tick bool) { e.checkTelegram(e.store.Bundles(), e.bundleSlots(), tick) }
+
+// tgWake - ручной запуск прохода чекера (правка набора из панели): решения
+// не принимает, только обновляет вердикты.
+func (e *Engine) tgWake() {
+	select {
+	case e.tgKick <- struct{}{}:
+	default:
+	}
+}
 
 // switchBundle переводит группы набора (кроме ведомых чекером) на участника.
 func (e *Engine) switchBundle(b store.Bundle, groupIDs []string, device string) {

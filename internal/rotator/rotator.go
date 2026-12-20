@@ -67,6 +67,9 @@ type Engine struct {
 	sniqW      *sniqWorker
 	tgMu       sync.Mutex
 	tg         map[string]*tgGroup // telegram-чекер: id группы -> состояние
+	tgTick     int                 // тики чекера (своя горутина)
+	tgManaged  map[string]bool     // группы последнего прохода чекера
+	tgKick     chan struct{}       // ручной запуск прохода чекера
 	tickN      int
 	polFails   map[string]int
 	polOks     map[string]int
@@ -118,6 +121,7 @@ func New(st *store.Store, b platform.Backend, mt *magitrickle.Client) *Engine {
 		wake:          make(chan string, 32),
 		lastApply:     map[string]time.Time{},
 		bundleTrust:   map[string]*bundleTrust{},
+		tgKick:        make(chan struct{}, 1),
 		tg:            map[string]*tgGroup{},
 		probeCache:    map[probeCacheKey]*probeCacheEntry{},
 		tunnelAddrs:   map[string]string{},
@@ -214,6 +218,7 @@ func (e *Engine) Start(parent context.Context) {
 	if e.sniqW != nil {
 		go e.sniqW.loop(ctx)
 	}
+	go e.tgLoop(ctx)
 }
 
 func (e *Engine) Stop() {
