@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net"
-	"os"
 	"time"
 
 	"mawg/internal/magitrickle"
@@ -262,8 +261,6 @@ func (e *Engine) rebindGroups(p store.Pool, targetDevice string) {
 // на несуществующий исходный интерфейс, прежде чем сбросится.
 const degStaleCycles = 3
 
-var debugBA = true
-
 // bindingAutopilot - автопилот привязки (слово владельца 19.12.2026:
 // порядок набора важнее v6, mawg не держит группу за v6-интерфейс).
 // Привязка с v6-целями: текущий интерфейс доказанно без рабочего v6 -
@@ -288,9 +285,6 @@ func (e *Engine) bindingAutopilot(groups []magitrickle.Group) {
 			continue
 		}
 		was := suspended[g.ID]
-		if debugBA {
-			fmt.Fprintf(os.Stderr, "BA: g=%s iface=%s en=%v was=%v fit=%d targets=%d\n", g.ID, g.Interface, ov.Enabled, was, e.v6FitOf(g.Interface, *g), len(ipv6OverrideTargets(*g)))
-		}
 		if !ov.Enabled {
 			// выключена в MT: под нашим флагом - автоприостановка; v6
 			// вернулся на интерфейсе (проба интерфейса, независимо от

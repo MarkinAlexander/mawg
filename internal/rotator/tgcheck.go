@@ -1,0 +1,582 @@
+package rotator
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"os/exec"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"mawg/internal/magitrickle"
+	"mawg/internal/platform"
+	"mawg/internal/store"
+)
+
+// Чекер telegram-набора: каждая группа набора с Mode telegram выбирает туннель
+// сама по MTProto-пробе (инцидент 18.12.2026: DC2 мёртв через tun9, DC4 жив
+// через тот же tun9 - обычные пробы слепы). Кандидаты - участники набора в
+// их порядке; группа получает туннель первым участником, который довозит все
+// её адреса DC. Цели группы - адреса DC внутри её subnet-правил: телефон со
+// своим DoH в DNS-путь MT не попадает, работают только статические подсети.
+
+// tgMatrixEvery - сколько живых проверок подряд держится текущий туннель,
+// прежде чем проверять возврат на приоритетного участника.
+const tgMatrixEvery = 5
+
+type tgGroup struct {
+	targets    []string          // адреса DC группы (с портом)
+	v6         map[string]string // адрес DC -> v6-цель привязки
+	targetsAt  time.Time
+	fails, oks int                                 // гистерезис текущей пары
+	restoreOks map[string]int                      // туннель -> полоса живых проб для возврата
+	matrix     map[string]map[string]MTProtoResult // туннель -> адрес -> вердикт
+	note       string                              // причина последнего решения
+	noteBad    bool                                // note - отказ текущего туннеля: снять при выздоровлении
+	stuck      bool                                // событие «никто не довозит» уже написано
+}
+
+func (e *Engine) tgGroupOfLocked(id string) *tgGroup {
+	st := e.tg[id]
+	if st == nil {
+		st = &tgGroup{matrix: map[string]map[string]MTProtoResult{}, restoreOks: map[string]int{}}
+		e.tg[id] = st
+	}
+	return st
+}
+
+// TGTargetsOf - адреса DC группы (с портом): проверка режима набора в API.
+func TGTargetsOf(g magitrickle.Group) []string { return tgTargets(g) }
+
+// tgTargets - адреса DC внутри subnet-правил группы.
+func tgTargets(g magitrickle.Group) []string {
+	var addrs []string
+	for _, r := range g.Rules {
+		if !r.Enable || (r.Type != "subnet" && r.Type != "subnet6") {
+			continue
+		}
+		p, err := netip.ParsePrefix(r.Rule)
+		if err != nil {
+			continue
+		}
+		for _, dc := range TelegramDCs() {
+			for _, a := range dc.Addresses {
+				ip, err := netip.ParseAddr(a)
+				if err == nil && p.Contains(ip) && telegramRange(ip) {
+					addrs = append(addrs, a)
+				}
+			}
+		}
+	}
+	sort.Strings(addrs)
+	var out []string
+	for _, a := range uniqStrings(addrs) {
+		out = append(out, net.JoinHostPort(a, "443"))
+	}
+	return out
+}
+
+// tgV6Targets - v6-цели привязки группы: адрес DC (с портом) -> цель без
+// порта. Так работает warp: по v4 DC чёрная дыра, по v6-цели живой
+// (18.12.2026). Цель - первое включённое правило с источником, куда адрес
+// DC попадает.
+func tgV6Targets(g magitrickle.Group) map[string]string {
+	out := map[string]string{}
+	if g.IpOverride == nil {
+		return out
+	}
+	for _, addr := range tgTargets(g) {
+		host, _, _ := net.SplitHostPort(addr)
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			continue
+		}
+		for _, r := range g.IpOverride.Rules {
+			if r.On != nil && !*r.On {
+				continue
+			}
+			if t, err := netip.ParseAddr(r.Target); err != nil || !t.Is6() || t.Is4In6() {
+				continue
+			}
+			for _, src := range r.Sources {
+				if p, err := netip.ParsePrefix(src); err == nil && p.Contains(ip) {
+					out[addr] = r.Target
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// tgV6Key - адрес v6-цели с портом в матрице.
+func tgV6Key(v6 string) string { return net.JoinHostPort(v6, "443") }
+
+func telegramRange(ip netip.Addr) bool {
+	for _, r := range TelegramRanges {
+		if r.Contains(ip.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
+func uniqStrings(in []string) []string {
+	out := in[:0]
+	for i, s := range in {
+		if i == 0 || in[i-1] != s {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// tgMemberDevice - туннель участника набора.
+func (e *Engine) tgMemberDevice(m string, slots []platform.SlotInfo) string {
+	return e.memberState(m, slots, e.deviceProbe).Device
+}
+
+// tgProbe - проба целей группы через один туннель: сначала v4; где v4 мёртв
+// и есть v6-цель привязки - проба цели. Маршрута к v6-цели в основной
+// таблице нет (релей форка ходит маркой группы в её полити-таблицу), поэтому
+// на время пробы ставится маршрут /128 через туннель и снимается.
+func (e *Engine) tgProbe(g *magitrickle.Group, st *tgGroup, device string) []MTProtoResult {
+	out := mtprotoProbe([]string{device}, st.targets, tgDial, time.Now())
+	if !e.tgV6Usable(*g) {
+		return out
+	}
+	dead := map[string]bool{}
+	for _, r := range out {
+		dead[r.Addr] = r.Verdict != MTProtoAlive
+	}
+	// одна проба на уникальную цель: у мёртвого кандидата 22 адреса
+	// делят 4 v6-цели, по адресу на каждую выходило 44 пробы с таймаутом
+	// (30с работы каждый тик, прод 19.12)
+	seen := map[string]bool{}
+	var v6, unpinned []string
+	var undo []func()
+	for _, addr := range st.targets {
+		t, ok := st.v6[addr]
+		if !ok || !dead[addr] || seen[t] {
+			continue
+		}
+		seen[t] = true
+		if u := tgRoute6(t, device); u != nil {
+			undo = append(undo, u)
+			v6 = append(v6, tgV6Key(t))
+		} else {
+			unpinned = append(unpinned, tgV6Key(t))
+		}
+	}
+	if len(v6) > 0 {
+		out = append(out, mtprotoProbe([]string{device}, v6, tgDial, time.Now())...)
+	}
+	for i := len(undo) - 1; i >= 0; i-- {
+		undo[i]()
+	}
+	for _, key := range unpinned {
+		out = append(out, MTProtoResult{Addr: key, Device: device, Verdict: MTProtoError,
+			Note: "v6-цель не проверена: маршрут через туннель не поставился"})
+	}
+	return out
+}
+
+// tgRoute6 - маршрут к v6-цели через туннель на время пробы; возвращает
+// снятие, nil - маршрут не поставился. Тесты подменяют.
+var tgRoute6 = tgPinRoute6
+
+var tgPinMu sync.Mutex
+
+func tgPinRoute6(target, device string) func() {
+	tgPinMu.Lock()
+	defer tgPinMu.Unlock()
+	run := func(args ...string) (string, error) {
+		return platform.RunBoundedOutput(exec.Command(args[0], args[1:]...), 5*time.Second)
+	}
+	// чужой маршрут не трогаем: цель уже идёт через этот туннель - снимать нечего
+	if out, _ := run("ip", "-6", "route", "show", "dev", device); routeListed(out, target, device) {
+		return func() {}
+	}
+	if _, err := run("ip", "-6", "route", "replace", target+"/128", "dev", device); err != nil {
+		return nil
+	}
+	return func() {
+		tgPinMu.Lock()
+		defer tgPinMu.Unlock()
+		run("ip", "-6", "route", "del", target+"/128", "dev", device)
+	}
+}
+
+// routeListed - busybox ip не понимает «show to N exact»: ищем строку цели
+// в списке маршрутов устройства (ядровый маршрут пишется без /128).
+func routeListed(out, target, device string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[0] == target && fields[1] == "dev" && fields[2] == device {
+			return true
+		}
+	}
+	return false
+}
+
+// tgDial - дозвонщик пар; тесты подменяют фейковым DC.
+var tgDial = mtprotoDeviceDialer()
+
+// tgHealthy - каждый «DC/роль» группы отвечает: жив хотя бы один адрес
+// узла, по v4 или по v6-цели привязки. Мёртвый адрес при живом соседе из
+// того же DC - не смерть DC (18.12.2026: .166.121 мёртв, .167.41 жив, оба
+// DC2), такой адрес лечится подменой адреса, а не сменой туннеля.
+func (st *tgGroup) tgHealthy(res []MTProtoResult) bool {
+	aliveUnits := map[string]bool{}
+	for _, r := range res {
+		if r.Verdict == MTProtoAlive {
+			for _, addr := range st.targets {
+				if addr == r.Addr || (st.v6[addr] != "" && tgV6Key(st.v6[addr]) == r.Addr) {
+					aliveUnits[tgDCUnit(addr)] = true
+				}
+			}
+		}
+	}
+	seen := false
+	for _, addr := range st.targets {
+		seen = true
+		if !aliveUnits[tgDCUnit(addr)] {
+			return false
+		}
+	}
+	return seen
+}
+
+// tgV6Usable - путь «v4 -> v6-цель привязки» через туннель имеет смысл:
+// привязка включена или снята автопилотом (вернётся при рабочем v6).
+// Выключенная вручную привязка цели не проверяет - трафик идёт по v4.
+func (e *Engine) tgV6Usable(g magitrickle.Group) bool {
+	if g.IpOverride == nil {
+		return false
+	}
+	return g.IpOverride.Enabled || e.store.BindingSuspended()[g.ID]
+}
+
+// tgDeadList - мёртвые адреса с вердиктом, для события.
+func tgDeadList(res []MTProtoResult) string {
+	var parts []string
+	for _, r := range res {
+		if r.Verdict != MTProtoAlive {
+			parts = append(parts, r.Addr+" "+r.Verdict.Text())
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// tgRemember - вердикты пар туннеля в матрицу группы; под tgMu.
+func (e *Engine) tgRemember(st *tgGroup, device string, res []MTProtoResult) {
+	// строка целиком из последней пробы: дозапись оставляла в живом туннеле
+	// старые таймауты v6-целей и в панели было «живо 23/26» (прод 20.12)
+	row := make(map[string]MTProtoResult, len(res))
+	for _, r := range res {
+		row[r.Addr] = r
+	}
+	st.matrix[device] = row
+}
+
+// tgCandidates - откуда группа берёт запасные туннели: набор, где она
+// состоит (участники по порядку), иначе запасной интерфейс её политики.
+// Пусто - переключать некуда, чекер только следит и пишет в журнал.
+func (e *Engine) tgCandidates(g magitrickle.Group, bundles []store.Bundle, slots []platform.SlotInfo) (members, devices []string, usable []bool, names map[string]string) {
+	names = map[string]string{}
+	for _, b := range bundles {
+		for _, id := range b.Groups {
+			if id != g.ID {
+				continue
+			}
+			for _, m := range b.Members {
+				d := e.tgMemberDevice(m, slots)
+				members = append(members, m)
+				devices = append(devices, d)
+				usable = append(usable, !e.memberState(m, slots, e.deviceProbe).down)
+				names[d] = m
+			}
+			return
+		}
+	}
+	if p := e.store.GroupPolicy(g.ID); p.OnDead == store.PolicyIface && p.Iface != "" {
+		d := e.tgMemberDevice(p.Iface, slots)
+		up := !e.memberState(p.Iface, slots, e.deviceProbe).down
+		return []string{p.Iface}, []string{d}, []bool{up}, map[string]string{d: p.Iface}
+	}
+	return nil, nil, nil, names
+}
+
+// checkTelegram - проход по группам с адресами DC Telegram: каждая сама
+// выбирает туннель среди своих кандидатов. Возвращает переводы (применяет
+// вызывающий под actMu) и id управляемых групп - общий набор их не трогает,
+// у них свой выбор. Пробы идут без замка движка. tick=false - ручной
+// запуск после правки: решений нет, только оценка текущего туннеля.
+func (e *Engine) checkTelegram(bundles []store.Bundle, slots []platform.SlotInfo, tick bool) (map[string]string, map[string]bool) {
+	managed := map[string]bool{}
+	// MT не читается: группы наборов считаем управляемыми - иначе общий
+	// выбор унёс бы их на первого генерически живого участника
+	allManaged := func() (map[string]string, map[string]bool) {
+		for _, b := range bundles {
+			for _, id := range b.Groups {
+				managed[id] = true
+			}
+		}
+		return map[string]string{}, managed
+	}
+	if e.mt == nil {
+		return map[string]string{}, map[string]bool{} // чекера нет - группы ведёт набор
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	groups, err := e.mt.GroupsWithRules(ctx)
+	if err != nil {
+		return allManaged() // MT лежит - переводить нечем, вернёмся следующим тиком
+	}
+	moves := map[string]string{}
+	firstDev := map[string]string{} // набор -> туннель первой его tg-группы
+	// под tgMu: панель читает состояния параллельно с домашкой
+	e.tgMu.Lock()
+	for i := range groups {
+		g := &groups[i]
+		if !g.Enable || !tgManaged(*g) {
+			continue
+		}
+		managed[g.ID] = true
+		st := e.tgGroupOfLocked(g.ID)
+		if tick && (len(st.targets) == 0 || e.tickN%10 == 0) {
+			st.targets, st.v6 = tgTargets(*g), tgV6Targets(*g)
+		}
+		if len(st.targets) == 0 {
+			// ручная проверка раньше первого тика: целей ещё нет, группа
+			// уже управляемая (общий набор её не трогает), решений нет -
+			// на проде 19.12 писалось «[пусто] не отвечает»
+			continue
+		}
+		if first := e.tgBundleOf(g.ID, bundles); first != "" && firstDev[first] == "" {
+			firstDev[first] = g.Interface
+		}
+		members, devices, usable, names := e.tgCandidates(*g, bundles, slots)
+		e.tgDecide(g, st, tgCandidateSet{members, devices, usable, names}, tick, moves)
+	}
+	e.tgMu.Unlock()
+	for name, dev := range firstDev {
+		e.store.MutateBundleState(name, func(s *store.BundleState) { s.Member = dev })
+	}
+	return moves, managed
+}
+
+func (e *Engine) tgBundleOf(id string, bundles []store.Bundle) string {
+	for _, b := range bundles {
+		for _, g := range b.Groups {
+			if g == id {
+				return b.Name
+			}
+		}
+	}
+	return ""
+}
+
+// tgCandidateSet - кандидаты группы: участники цепочки и их туннели.
+type tgCandidateSet struct {
+	members, devices []string
+	usable           []bool
+	names            map[string]string // туннель -> имя участника
+}
+
+// tgDecide - вердикт текущей пары и решение: уйти после failCycles отказов на
+// первого кандидата, который довозит все узлы группы; вернуться к
+// приоритетному после restoreCycles живых проб.
+func (e *Engine) tgDecide(g *magitrickle.Group, st *tgGroup, c tgCandidateSet, tick bool, moves map[string]string) {
+	cur := g.Interface
+	res := e.tgProbe(g, st, cur)
+	e.tgRemember(st, cur, res)
+	alive := st.tgHealthy(res)
+	if alive && st.noteBad {
+		// заметка об отказе живёт до выздоровления: ветка возврата к
+		// приоритетному её не трогала, и в панели «отвечает» стояло рядом
+		// со списком таймаутов прошлого тика (прод 20.12)
+		st.noteBad, st.note = false, ""
+	}
+	if tick {
+		if alive {
+			st.fails, st.oks = 0, st.oks+1
+		} else {
+			st.fails, st.oks = st.fails+1, 0
+		}
+	}
+	key := "tg:" + g.Name
+	if len(c.devices) == 0 {
+		// цепочки нет: только сигнал
+		if !alive && !st.stuck {
+			st.stuck = true
+			st.note, st.noteBad = fmt.Sprintf("%s не отвечает через %s, запасного туннеля нет", tgDeadList(res), cur), true
+			e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s не отвечает через %s - запасного туннеля нет (набор или политика группы), проверьте маршрут",
+				g.Name, tgDeadList(res), cur))
+		} else if alive {
+			st.stuck, st.note, st.noteBad = false, "", false
+		}
+		return
+	}
+	curIdx := -1
+	for i, d := range c.devices {
+		if d == cur {
+			curIdx = i
+			break
+		}
+	}
+	rules := e.healthRules()
+	switch {
+	case !alive && (!tick || st.fails >= rules.failCycles):
+		for i, d := range c.devices {
+			if i != curIdx && c.usable[i] {
+				e.tgRemember(st, d, e.tgProbe(g, st, d))
+			}
+		}
+		next := ""
+		for i, d := range c.devices {
+			if c.usable[i] && st.tgHealthy(tgRow(st, d, st.targets)) {
+				next = d
+				break
+			}
+		}
+		switch {
+		case next == "":
+			st.fails = 0 // не молотить матрицу каждый тик: перепроверка через failCycles
+			if !st.stuck {
+				st.stuck = true
+				e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s не отвечает через %s (%s), живого туннеля среди кандидатов нет - остаётся как есть",
+					g.Name, tgDeadList(res), cur, c.names[cur]))
+			}
+			st.note, st.noteBad = fmt.Sprintf("%s не отвечает через %s, живого туннеля нет", tgDeadList(res), cur), true
+		case next == cur:
+			st.fails = 0
+		default:
+			moves[g.ID] = next
+			st.fails, st.oks, st.stuck = 0, 0, false
+			st.note, st.noteBad = fmt.Sprintf("%s не отвечал через %s - переведено на %s", tgDeadList(res), cur, next), false
+			e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s через %s (%s) - перевожу на %s (%s)",
+				g.Name, tgDeadList(res), cur, c.names[cur], next, c.names[next]))
+		}
+	case alive && tick:
+		// текущий жив; выше по порядку есть кандидат - проверяем возврат.
+		// Только в тике: ручной запуск не принимает решений. Порог один -
+		// restoreCycles живых проб кандидата: ожидание «текущий держится»
+		// поверх удваивало возврат до 6 минут (прод 19.12)
+		for i, d := range c.devices {
+			if i == curIdx || (curIdx >= 0 && i > curIdx) || !c.usable[i] {
+				continue
+			}
+			e.tgRemember(st, d, e.tgProbe(g, st, d))
+			if st.tgHealthy(tgRow(st, d, st.targets)) {
+				if st.restoreOks[d]++; st.restoreOks[d] >= rules.restoreCycles {
+					moves[g.ID] = d
+					st.fails, st.oks = 0, 0
+					st.note, st.noteBad = fmt.Sprintf("%s снова довозит - возвращён с %s", d, cur), false
+					e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s (%s) снова отвечает - возвращаю с %s (%s)",
+						g.Name, d, c.names[d], cur, c.names[cur]))
+				}
+			} else {
+				st.restoreOks[d] = 0
+			}
+		}
+	default:
+		if alive {
+			st.stuck = false
+			st.note = ""
+		} else {
+			st.note, st.noteBad = fmt.Sprintf("%s через %s: %d/%d отказов", tgDeadList(res), cur, st.fails, rules.failCycles), true
+		}
+	}
+}
+
+func tgRow(st *tgGroup, device string, targets []string) []MTProtoResult {
+	var out []MTProtoResult
+	seen := map[string]bool{}
+	add := func(key string) {
+		if r, ok := st.matrix[device][key]; ok && !seen[key] {
+			seen[key] = true
+			out = append(out, r)
+		}
+	}
+	for _, a := range targets {
+		add(a)
+		if t := st.v6[a]; t != "" {
+			add(tgV6Key(t)) // цель общая у многих адресов - в выдаче одна
+		}
+	}
+	return out
+}
+
+// tgApply - перевод групп на выбранные туннели; тень и каскадные хуки ведёт
+// applyGroupChanges, как и switchBundle.
+func (e *Engine) tgApply(moves map[string]string) {
+	err := e.applyGroupChanges("tg", func(groups []magitrickle.Group) bool {
+		changed := false
+		for i := range groups {
+			if d, ok := moves[groups[i].ID]; ok && groups[i].Interface != d {
+				groups[i].Interface = d
+				changed = true
+			}
+		}
+		return changed
+	})
+	if err != nil {
+		e.store.LogEvent("tg", "tg", "не удалось перевести группы: "+err.Error())
+	}
+}
+
+// tgManaged - группа содержит включённые subnet-правила с адресами DC
+// Telegram: чекер ведёт её сам, без настройки.
+func tgManaged(g magitrickle.Group) bool { return len(tgTargets(g)) > 0 }
+
+// TGMemberVerdict - сводка по кандидату для панели: довозит ли он адреса
+// этой группы.
+type TGMemberVerdict struct {
+	Member string `json:"member"`
+	Device string `json:"device"`
+	// ok - все узлы группы живы; unknown - проба через него ещё не шла
+	OK      bool            `json:"ok"`
+	Unknown bool            `json:"unknown,omitempty"`
+	Results []MTProtoResult `json:"results,omitempty"`
+}
+
+// TGGroupView - состояние чекера по одной группе.
+type TGGroupView struct {
+	GroupID string            `json:"groupId"`
+	Name    string            `json:"name"`
+	Device  string            `json:"device"`
+	Alive   bool              `json:"alive"`
+	Note    string            `json:"note,omitempty"`
+	Members []TGMemberVerdict `json:"members"`
+}
+
+// TGViews - снимок чекера для панели по всем группам с адресами DC.
+func (e *Engine) TGViews(groups []magitrickle.Group, bundles []store.Bundle) map[string]TGGroupView {
+	slots := e.bundleSlots()
+	e.tgMu.Lock()
+	defer e.tgMu.Unlock()
+	out := map[string]TGGroupView{}
+	for i := range groups {
+		g := &groups[i]
+		st := e.tg[g.ID]
+		if st == nil || len(st.targets) == 0 {
+			continue
+		}
+		members, devices, _, _ := e.tgCandidates(*g, bundles, slots)
+		v := TGGroupView{GroupID: g.ID, Name: g.Name, Device: g.Interface, Note: st.note, Members: []TGMemberVerdict{}}
+		v.Alive = st.tgHealthy(tgRow(st, g.Interface, st.targets))
+		for j, m := range members {
+			mv := TGMemberVerdict{Member: m, Device: devices[j], Unknown: true}
+			if row := tgRow(st, devices[j], st.targets); len(row) > 0 {
+				mv.Unknown, mv.OK, mv.Results = false, st.tgHealthy(row), row
+			}
+			v.Members = append(v.Members, mv)
+		}
+		out[g.ID] = v
+	}
+	return out
+}

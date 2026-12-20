@@ -65,6 +65,8 @@ type Engine struct {
 
 	casc       *cascade.Manager
 	sniqW      *sniqWorker
+	tgMu       sync.Mutex
+	tg         map[string]*tgGroup // telegram-чекер: id группы -> состояние
 	tickN      int
 	polFails   map[string]int
 	polOks     map[string]int
@@ -116,6 +118,7 @@ func New(st *store.Store, b platform.Backend, mt *magitrickle.Client) *Engine {
 		wake:          make(chan string, 32),
 		lastApply:     map[string]time.Time{},
 		bundleTrust:   map[string]*bundleTrust{},
+		tg:            map[string]*tgGroup{},
 		probeCache:    map[probeCacheKey]*probeCacheEntry{},
 		tunnelAddrs:   map[string]string{},
 		polFails:      map[string]int{},

@@ -183,22 +183,47 @@ func (e *Engine) BundleMemberStates(members []string) map[string]MemberState {
 func (e *Engine) checkBundles(tick bool) {
 	e.monitorMagitrickle()
 	bundles := e.store.Bundles()
-	if len(bundles) == 0 {
+	slots := e.bundleSlots()
+	// группы с адресами DC Telegram выбирают туннель сами (18.12.2026:
+	// туннель генерически жив, MTProto к DC рвётся): общий выбор набора
+	// их не трогает - иначе каждый тик возвращал бы их на первого живого.
+	// Пробы - до замка: применение конфига при ротации пула держит actMu до
+	// минуты, и проход чекера растягивался вдвое (прод 19.12)
+	moves, managed := e.checkTelegram(bundles, slots, tick)
+	plainOf := func(b store.Bundle) []string {
+		plain := make([]string, 0, len(b.Groups))
+		for _, id := range b.Groups {
+			if !managed[id] {
+				plain = append(plain, id)
+			}
+		}
+		return plain
+	}
+	// замок нужен только писать: без переводов и обычных групп набор
+	// полностью ведётся чекером
+	needLock := len(moves) > 0
+	for _, b := range bundles {
+		if len(b.Members) > 0 && len(plainOf(b)) > 0 {
+			needLock = true
+		}
+	}
+	if !needLock {
 		return
 	}
 	e.actMu.Lock()
 	defer e.actMu.Unlock()
-	// группы MT нужны выбору кандидата на v6-осознанность (17.12.2026):
-	// сорвалось чтение - наборы живут без v6-предпочтения, перевод
-	// заблокирует switchBundle
-	slots, rules := e.bundleSlots(), e.healthRules()
+	if len(moves) > 0 {
+		e.tgApply(moves)
+	}
+	rules := e.healthRules()
 	live := map[string]bool{}
 	for _, b := range bundles {
-		if len(b.Members) == 0 || len(b.Groups) == 0 {
+		plain := plainOf(b)
+		if len(b.Members) == 0 || len(plain) == 0 {
 			continue
 		}
 		if sel := e.pickMember(b, slots, rules, tick, live); sel != "" {
-			e.switchBundle(b, sel)
+			e.switchBundle(b, plain, sel)
 		}
 	}
 	for key := range e.bundleTrust {
@@ -258,10 +283,17 @@ func (e *Engine) CheckBundlesNow() {
 	e.checkBundles(false)
 }
 
-func (e *Engine) switchBundle(b store.Bundle, device string) {
+// CheckBundlesSoon - та же проверка, но без ожидания: применение конфига
+// при ротации пула держит замок движка до минуты, и ручной запуск из панели
+// висел всё это время (прод 19.12: PUT набора 25-75с). Срабатывает, как
+// только замок освободится - так же, как ждал бы вызов с ожиданием.
+func (e *Engine) CheckBundlesSoon() { go e.checkBundles(false) }
+
+// switchBundle переводит группы набора (кроме ведомых чекером) на участника.
+func (e *Engine) switchBundle(b store.Bundle, groupIDs []string, device string) {
 	if e.mt != nil {
 		inBundle := map[string]bool{}
-		for _, id := range b.Groups {
+		for _, id := range groupIDs {
 			inBundle[id] = true
 		}
 		var moved []string
