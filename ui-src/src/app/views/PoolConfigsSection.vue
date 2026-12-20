@@ -494,6 +494,11 @@ async function copyConfig(): Promise<void> {
   gap: 6px;
   min-width: 0;
   flex-wrap: wrap;
+  /* имя занимает всё место между галочкой и кнопками и стоит вплотную к
+     галочке; без растяжения space-between прижимал его к кнопкам */
+  flex: 1;
+  justify-content: flex-start;
+  text-align: left;
 }
 .cfgname {
   overflow: hidden;
