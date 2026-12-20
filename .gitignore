@@ -9,6 +9,7 @@ tools/
 .zcodeignore
 .zcode/
 *.pdf
+*.lnk
 .idea/
 favicon/
 act.tmp.txt
