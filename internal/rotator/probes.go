@@ -350,15 +350,35 @@ func (e *Engine) probe(p store.Pool) probeResult {
 		rttSuffix = fmt.Sprintf(", %s %dms", kind, rtt)
 	}
 	if !gotReply {
-		if status.HandshakeAgo >= 0 && status.HandshakeAgo <= 120 {
+		// рукопожатие без ответа пробы - «ok» только для свежеприменённого
+		// туннеля (см. probeFresh). Раньше хватало свежего рукопожатия, а
+		// мёртвая нода обновляет его сама: пул вечно «ok (http lossy)» при
+		// неработающем интернете, отказы не копились, ротации не было (прод
+		// 20.12: proton на nl-38, три группы молча без интернета)
+		if e.probeFresh(p, status) {
 			if p.Settings.MaxRTTms > 0 {
 				return probeResult{verdict: probeLossy, detail: fmt.Sprintf("ok (handshake %ds ago, %s lossy), отказы не сброшены: задан порог %dms", status.HandshakeAgo, kind, p.Settings.MaxRTTms)}
 			}
 			return probeResult{verdict: probeOK, detail: fmt.Sprintf("ok (handshake %ds ago, %s lossy)", status.HandshakeAgo, kind)}
 		}
-		return probeResult{verdict: probeFail, detail: "probe " + target + " failed"}
+		return probeResult{verdict: probeFail, detail: fmt.Sprintf("probe %s failed (handshake %ds ago, %s без ответа)", target, status.HandshakeAgo, kind)}
 	}
 	return probeResult{verdict: probeOK, rttMs: rtt, reply: true, detail: fmt.Sprintf("ok (handshake %ds ago%s)", status.HandshakeAgo, rttSuffix)}
+}
+
+// probeFresh - туннель применён недавно и ещё не обязан отвечать пробе:
+// рукопожатие при включении проходит и у нерабочего туннеля, ему дают
+// handshakeConfirmAfter на оседание. Свежесть рукопожатия сама по себе не
+// признак: мёртвая нода поддерживает его бесконечно.
+func (e *Engine) probeFresh(p store.Pool, status platform.TunnelStatus) bool {
+	if status.HandshakeAgo < 0 || status.HandshakeAgo > 120 {
+		return false
+	}
+	st := e.store.State(p.Name)
+	if st.AppliedAt.IsZero() {
+		return true // применён вне mawg (до рестарта): момент неизвестен, не наказываем
+	}
+	return e.now().Sub(st.AppliedAt) < handshakeConfirmAfter
 }
 
 type wanCacheEntry struct {
