@@ -4,7 +4,7 @@ import {
   backupKind, cascadeOptions, cyclesValid, degradedText, dedupImportRules, dupsEntries, exportStamp, groupHasDup, importVerdict,
   bindingBroken, groupMatchCount, groupMatches, hideOffGroups, hideOffRules, hlSegs, isDeviceGroup, normRuleValue, overrideChip, parseSources,
   parseImportFile, presetRulesLine, showAllRules, srcBadge, srcListInitial,
-  srcModeInitial, setSegmentSource, sourceCoversRouter, warnTitle, wireCascadeSel,
+  srcModeInitial, setSegmentSource, sourceCoversRouter, tgChip, warnTitle, wireCascadeSel,
 } from './groupsLogic'
 
 function g(over: Partial<GroupView>): GroupView {
@@ -96,6 +96,25 @@ describe('degradedText', () => {
     expect(degradedText(g({ degraded: 'iface:nwg7' }))).toBe('временно переключена на запасной интерфейс');
     expect(degradedText(g({ degraded: 'что-то новое' }))).toBe('состояние: что-то новое');
     expect(degradedText(g({}))).toBe('');
+  });
+});
+
+describe('tgChip', () => {
+  const base = { groupId: 'g', name: 'n', device: 'nwg4' };
+  it('группе без адресов DC чипа нет; мёртвый - красный с причиной и кандидатами', () => {
+    expect(tgChip(g({}))).toBeNull();
+    const dead = tgChip(g({ tg: { ...base, alive: false, note: '149.154.167.41:443 не отвечает через nwg4', members: [
+      { member: 'proton', device: 'nwg4', ok: false },
+      { member: 'xhttp-rocket', device: 'tun9', ok: true },
+    ] } }));
+    expect(dead).toMatchObject({ text: 'Telegram: DC не отвечают через nwg4', ok: false });
+    expect(dead!.tip).toContain('149.154.167.41:443 не отвечает через nwg4');
+    expect(dead!.tip).toContain('Кандидаты: proton (nwg4) - не отвечает, xhttp-rocket (tun9) - отвечает');
+  });
+  it('без цепочки - пометка в чипе и подсказка, как задать запасной', () => {
+    const alone = tgChip(g({ tg: { ...base, alive: true, members: [] } }));
+    expect(alone!.text).toBe('Telegram: DC отвечают через nwg4 · без запасного');
+    expect(alone!.tip).toContain('Запасного туннеля нет');
   });
 });
 

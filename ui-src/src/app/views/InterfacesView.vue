@@ -14,7 +14,7 @@ import type { BundleView, IfaceInfo, ProbeConfig } from '../../api/types'
 import { PROBE_DEFAULTS, PROBE_V6_DEFAULTS, ipv6BadgeOf, probeBadgeOf, probeTypeOf, targetOnTypeChange } from './ifacesLogic'
 import { poolProbeBadge } from './ifacesLogic'
 import { agoText } from './poolsLogic'
-import { HEALTH_SOURCE_OPTIONS, memberBadge, useBundleRulesForm } from './bundlesLogic'
+import { HEALTH_SOURCE_OPTIONS, memberBadge, tgGroupLines, useBundleRulesForm } from './bundlesLogic'
 import { G } from '../glossary'
 import BundleDialog from './BundleDialog.vue'
 import CaptchaHost from './CaptchaHost.vue'
@@ -534,7 +534,10 @@ async function saveWan(): Promise<void> {
       </span>
       <span class="bundcnt">групп: {{ (b.groups || []).length }}</span>
       <span class="sp" />
-      <span class="bundcur">{{ b.currentMember ? 'сейчас: ' + b.currentMember : 'не активирован' }}</span>
+      <span
+        v-if="!tgGroupLines(b).length"
+        class="bundcur"
+      >{{ b.currentMember ? 'сейчас: ' + b.currentMember : 'не активирован' }}</span>
       <UiButton
         variant="icon"
         tooltip="изменить набор"
@@ -559,6 +562,24 @@ async function saveWan(): Promise<void> {
         kind="err"
         :text="iss"
       />
+      <!-- telegram-чекер: каждой группе свой туннель по пробе MTProto -->
+      <div
+        v-if="tgGroupLines(b).length"
+        class="bundtg"
+      >
+        <span
+          v-for="g in tgGroupLines(b)"
+          :key="g.groupId"
+          class="bundtgrow"
+        >
+          <b>{{ g.name }}</b> &rarr; {{ g.device }}
+          <span :class="g.alive ? 'tgok' : 'tgdead'">{{ g.alive ? 'отвечает' : 'не отвечает' }}</span>
+          <span
+            v-if="g.note"
+            class="bundcnt"
+          > - {{ g.note }}</span>
+        </span>
+      </div>
     </div>
     <template v-if="bundles.state.list.length">
       <div class="rules">
@@ -766,6 +787,21 @@ async function saveWan(): Promise<void> {
 }
 .bundissue {
   width: 100%;
+}
+.bundtg {
+  width: 100%;
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+}
+.bundtgrow b {
+  font-weight: 600;
+}
+.tgok {
+  color: var(--ok);
+}
+.tgdead {
+  color: var(--err);
 }
 .bundname {
   min-width: 60px;

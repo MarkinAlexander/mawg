@@ -126,6 +126,9 @@ export interface GroupView extends Group {
   // рабочего IPv6; при появлении v6 включится сама (слово владельца
   // 19.12.2026)
   bindingSuspended?: true
+  // чекер Telegram: в правилах группы есть адреса DC, она сама выбирает
+  // туннель среди кандидатов (набор или политика группы)
+  tg?: TGGroupView
 }
 
 // запись реестра «пул ↔ устройство через пул» (97-док): зеркало
@@ -925,6 +928,37 @@ export interface BundleView {
   memberHealth?: Record<string, MemberHealth>
   // мёртвые ссылки набора: участник/группа, которых больше нет
   issues?: string[]
+  // чекер Telegram по группам набора с адресами DC
+  tg?: TGGroupView[]
+}
+
+// вердикт MTProto-пробы пары (адрес DC, туннель)
+export interface TGProbeResult {
+  addr: string
+  device: string
+  verdict: 'alive' | 'closed' | 'timeout' | 'error'
+  rttMs: number
+  note?: string
+  at: string
+}
+
+export interface TGMemberVerdict {
+  member: string
+  device: string
+  ok: boolean
+  // проба через этого участника ещё не шла
+  unknown?: boolean
+  results?: TGProbeResult[]
+}
+
+export interface TGGroupView {
+  groupId: string
+  name: string
+  device: string
+  alive: boolean
+  // причина последнего решения чекера
+  note?: string
+  members: TGMemberVerdict[]
 }
 
 // когда участник набора считается живым и гистерезис переключения (GET /mt/bundle-rules)

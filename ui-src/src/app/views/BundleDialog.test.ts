@@ -94,7 +94,7 @@ describe('BundleDialog', () => {
     await nextTick();
     const nameInput = w.findAll('input').find((i) => (i.element as HTMLInputElement).value === 'main')!;
     expect(nameInput.attributes('disabled')).toBeDefined();
-    const boxes = w.findAll('input[type=checkbox]');
+    const boxes = w.findAll('.grourow input[type=checkbox]');
     // g1 в наборе - checked, g2 - нет
     const states = boxes.map((b) => (b.element as HTMLInputElement).checked);
     expect(states).toEqual([true, false]);
@@ -148,7 +148,7 @@ describe('BundleDialog', () => {
     await nextTick();
     expect(dlg.findAll('.memrow')[0].text()).toContain('nwg7');
     // включить обе группы
-    for (const cb of dlg.findAll('input[type=checkbox]')) await cb.setValue(true);
+    for (const cb of dlg.findAll('.grourow input[type=checkbox]')) await cb.setValue(true);
     await btn(dlg, 'Сохранить')[0].trigger('click');
     await vi.waitFor(() => {
       const post = f.mock.calls.find((c) => (c[0] as string).endsWith('/bundles') && c[1]?.method === 'POST');
@@ -160,7 +160,7 @@ describe('BundleDialog', () => {
   it('правка: PUT /bundles/{name} с исходным именем набора', async () => {
     const { dlg, f } = await makeDlg(editing);
     // выключить g1, включить g2
-    const boxes = dlg.findAll('input[type=checkbox]');
+    const boxes = dlg.findAll('.grourow input[type=checkbox]');
     await boxes[0].setValue(false);
     await boxes[1].setValue(true);
     await btn(dlg, 'Сохранить')[0].trigger('click');

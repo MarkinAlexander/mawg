@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
-import { HEALTH_SOURCE_OPTIONS, memberBadge, useBundleRulesForm } from './bundlesLogic'
+import { HEALTH_SOURCE_OPTIONS, memberBadge, tgMemberNote, useBundleRulesForm } from './bundlesLogic'
 import { useBundles } from '../../stores/bundles'
 import { useToast } from '../../stores/toast'
 import type { BundleView } from '../../api/types'
@@ -24,6 +24,33 @@ beforeEach(() => {
   useBundles().stop();
   useBundles().state.rules = null;
   useToast().toasts.list.splice(0);
+});
+
+describe('tgMemberNote', () => {
+  const alive = (device: string) => ({ member: '', device, ok: true, results: [] });
+  const dead = (device: string) => ({
+    member: '', device, ok: false,
+    results: [{ addr: '149.154.166.120:443', device, verdict: 'timeout' as const, rttMs: 4000, at: '' }],
+  });
+  const tg: BundleView = {
+    ...bundle,
+    tg: [
+      { groupId: 'dc2', name: 'tg-dc2', device: 'nwg5', alive: true, members: [{ ...alive('nwg7'), member: 'ferret' }, { ...alive('nwg5'), member: 'spare' }] },
+      { groupId: 'dc4', name: 'tg-dc4', device: 'nwg5', alive: false, members: [{ ...dead('nwg7'), member: 'ferret' }, { ...alive('nwg5'), member: 'spare' }] },
+    ],
+  };
+
+  it('мёртвая группа с адресом и причиной вперёд, живые следом', () => {
+    const note = tgMemberNote(tg, 'ferret');
+    expect(note).toBe('tg-dc4 (149.154.166.120:443 - не отвечает); tg-dc2 - отвечает');
+    expect(tgMemberNote(tg, 'spare')).toBe('tg-dc2 - отвечает; tg-dc4 - отвечает');
+  });
+
+  it('без проверок через участника - пусто; в подсказке бейджа заметка чекера', () => {
+    expect(tgMemberNote({ ...tg, tg: [] }, 'ferret')).toBe('');
+    expect(memberBadge(tg, 'ferret').tip).toContain('Telegram: tg-dc4 (149.154.166.120:443 - не отвечает)');
+    expect(memberBadge({ ...tg, tg: [] }, 'ferret').tip).not.toContain('Telegram');
+  });
 });
 
 describe('memberBadge', () => {

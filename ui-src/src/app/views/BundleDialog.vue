@@ -91,7 +91,9 @@ async function save(): Promise<void> {
   }
   await withBusy(async () => {
     try {
-      await a.save(props.editing?.name || null, { name: nm, members: [...members.value], groups });
+      await a.save(props.editing?.name || null, {
+        name: nm, members: [...members.value], groups,
+      });
       open.value = false;
     } catch (e) {
       push(e instanceof Error ? e.message : String(e), true);

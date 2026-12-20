@@ -11,7 +11,7 @@ import {
   BINDING_BROKEN_HINT, BINDING_BROKEN_TEXT,
   bindingBroken, degradedText, disabledRulesCount, enabledRulesCount, groupHasDup,
   groupMatchCount, hlSegs, isDeviceGroup, overrideChip, POLICY_SHORT, RULE_HINTS,
-  RULE_PLACEHOLDERS, RULE_TYPES, ruleTypeOptions, srcBadge, warnTitle,
+  RULE_PLACEHOLDERS, RULE_TYPES, ruleTypeOptions, srcBadge, tgChip, warnTitle,
 } from './groupsLogic'
 import { GROUPS_LIST } from './groupsRules'
 
@@ -235,6 +235,15 @@ const {
       >
         {{ degradedText(g) }}
       </div>
+      <!-- чекер Telegram: группа с адресами DC сама выбирает туннель -->
+      <div
+        v-if="tgChip(g)"
+        class="deg tgchip"
+        :class="tgChip(g)!.ok ? 'tgok' : 'tgerr'"
+        :title="tgChip(g)!.tip"
+      >
+        {{ tgChip(g)!.text }}
+      </div>
     </div>
     <details
       :open="openMt.has(g.id)"
@@ -451,6 +460,16 @@ const {
   padding: 8px 10px;
   margin-bottom: 8px;
   background: var(--bg-panel, transparent);
+}
+
+.tgchip {
+  cursor: help;
+}
+.tgok {
+  color: var(--ok);
+}
+.tgerr {
+  color: var(--err);
 }
 .mtgroup.block {
   border-left-color: var(--err);

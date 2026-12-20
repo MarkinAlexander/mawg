@@ -75,6 +75,27 @@ export function degradedText(g: GroupView): string {
   return DEGRADED_TXT[g.degraded.split(':')[0]] || 'состояние: ' + g.degraded;
 }
 
+// чип чекера Telegram на карточке группы с адресами DC: туннель генерически
+// жив, а MTProto к DC рвётся - обычные пробы этого не видят (18.12.2026).
+// Чип есть у любой группы под чекером: текст - вердикт, подсказка - причина
+// и кандидаты (среди чего чекер выбирает туннель)
+export function tgChip(g: GroupView): { text: string; ok: boolean; tip: string } | null {
+  const t = g.tg;
+  if (!t) return null;
+  const ok = t.alive;
+  const members = t.members || [];
+  const noChain = members.length === 0;
+  const text = `Telegram: DC ${ok ? 'отвечают' : 'не отвечают'} через ${t.device}${noChain ? ' · без запасного' : ''}`;
+  const lines = ['Чекер Telegram: адреса DC проверяются прикладным запросом через туннель, обычные пробы этого не видят'];
+  if (t.note) lines.push(t.note);
+  if (noChain) {
+    lines.push('Запасного туннеля нет: добавьте группу в набор или задайте политике группы «если умерло - через интерфейс»');
+  } else {
+    lines.push(`Кандидаты: ${members.map((m) => `${m.member} (${m.device}) - ${m.unknown ? 'не проверялся' : m.ok ? 'отвечает' : 'не отвечает'}`).join(', ')}`);
+  }
+  return { text, ok, tip: lines.join('\n') };
+}
+
 export interface HlSeg {
   text: string
   hit: boolean

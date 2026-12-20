@@ -1,7 +1,7 @@
 // Наборы интерфейсов: когда участник считается живым и гистерезис
 // переключения. Чистые функции без DOM - тестируются на любой платформе.
 import { computed, ref, watch } from 'vue'
-import type { BundleRules, BundleView } from '../../api/types'
+import type { BundleRules, BundleView, TGGroupView } from '../../api/types'
 import { useBundles } from '../../stores/bundles'
 import { useToast } from '../../stores/toast'
 import { cyclesValid } from './groupsLogic'
@@ -18,10 +18,43 @@ export const HEALTH_SOURCE_OPTIONS: { value: HealthSource; label: string }[] = [
 export function memberBadge(b: BundleView, m: string): { variant: 'ok' | 'warn' | 'err' | 'muted'; tip: string } {
   const device = (b.memberDevices || {})[m] || m;
   const hs = b.memberHealth?.[m];
-  const tip = hs ? `${m} - ${hs.pending ? 'проверяется' : hs.ok ? 'жив' : 'не жив'}${hs.note && !hs.pending ? `: ${hs.note}` : ''}` : m;
+  let tip = hs ? `${m} - ${hs.pending ? 'проверяется' : hs.ok ? 'жив' : 'не жив'}${hs.note && !hs.pending ? `: ${hs.note}` : ''}` : m;
+  // в наборе есть группы с адресами DC Telegram: чекер уточняет, довозит ли
+  // участник именно Telegram (обычная проба этого не видит)
+  const tg = tgMemberNote(b, m);
+  if (tg) tip += `; Telegram: ${tg}`;
   const dead = !!hs && !hs.ok && !hs.pending;
   if (b.currentMember === device) return { variant: dead ? 'warn' : 'ok', tip };
   return { variant: dead ? 'err' : 'muted', tip };
+}
+
+// telegram-чекер по участнику набора: пусто - проб через него не было;
+// иначе мёртвые группы с причиной, затем живые
+export function tgMemberNote(b: BundleView, m: string): string {
+  const good: string[] = [];
+  const bad: string[] = [];
+  for (const g of b.tg || []) {
+    const mv = g.members.find((x) => x.member === m);
+    if (!mv || mv.unknown) continue;
+    if (mv.ok) {
+      good.push(`${g.name} - отвечает`);
+    } else {
+      const dead = (mv.results || []).filter((r) => r.verdict !== 'alive');
+      bad.push(`${g.name} (${dead.map((r) => `${r.addr} - ${VERDICT_TEXT[r.verdict] || r.verdict}`).join(', ')})`);
+    }
+  }
+  return [...bad, ...good].join('; ');
+}
+
+const VERDICT_TEXT: Record<string, string> = {
+  closed: 'закрывает сессию',
+  timeout: 'не отвечает',
+  error: 'ошибка дозвона',
+};
+
+// строки состояния по группам: имя -> туннель и причина
+export function tgGroupLines(b: BundleView): TGGroupView[] {
+  return b.tg || [];
 }
 
 export function useBundleRulesForm() {
