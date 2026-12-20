@@ -111,6 +111,12 @@ describe('tgChip', () => {
     expect(dead!.tip).toContain('149.154.167.41:443 не отвечает через nwg4');
     expect(dead!.tip).toContain('Кандидаты: proton (nwg4) - не отвечает, xhttp-rocket (tun9) - отвечает');
   });
+  it('чекер выключен: чип только у группы с адресами DC, серый с подсказкой', () => {
+    expect(tgChip(g({ policy: { tgCheck: 'off' } }))).toBeNull();
+    const off = tgChip(g({ tgOffered: true, policy: { tgCheck: 'off' } }));
+    expect(off).toMatchObject({ text: 'Telegram: чекер выключен', ok: false });
+    expect(off!.tip).toContain('Включить - в окне изменения группы');
+  });
   it('без цепочки - пометка в чипе и подсказка, как задать запасной', () => {
     const alone = tgChip(g({ tg: { ...base, alive: true, members: [] } }));
     expect(alone!.text).toBe('Telegram: DC отвечают через nwg4 · без запасного');

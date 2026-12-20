@@ -16,6 +16,8 @@ export interface Rule {
 export interface GroupPolicy {
   onDead?: '' | 'direct' | 'iface'
   iface?: string
+  // чекер Telegram для группы с адресами DC: 'off' = выключен, пусто = включён
+  tgCheck?: '' | 'off'
   sourcesMode?: '' | 'all' | 'all+router' | 'list'
   sources?: string[]
   sourcesRouter?: boolean
@@ -129,6 +131,9 @@ export interface GroupView extends Group {
   // чекер Telegram: в правилах группы есть адреса DC, она сама выбирает
   // туннель среди кандидатов (набор или политика группы)
   tg?: TGGroupView
+  // в правилах группы есть адреса DC: чекер ей предлагается (включён по
+  // умолчанию, tgCheck: 'off' выключает)
+  tgOffered?: true
 }
 
 // запись реестра «пул ↔ устройство через пул» (97-док): зеркало

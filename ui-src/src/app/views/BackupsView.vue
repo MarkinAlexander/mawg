@@ -232,7 +232,9 @@ async function impGo(): Promise<void> {
         try {
           // mtSetPolicy заменяет политику ЦЕЛИКОМ (GOTCHAS) - шлются все
           // пять полей; у свежей группы onDead/iface пустые
-          await setPolicy(g.id, { onDead: '', iface: '', sourcesMode: srcMode, sources: srcList, sourcesRouter: srcRouter });
+          // tgCheck не шлём: восстановление источников не должно молча
+          // включать обратно выключенный пользователем чекер Telegram
+          await setPolicy(g.id, { onDead: '', iface: '', sourcesMode: srcMode, sources: srcList, sourcesRouter: srcRouter, tgCheck: g.policy?.tgCheck });
           okN++;
         } catch (e) {
           failed.push(`${g.name} (${e instanceof Error ? e.message : String(e)})`);

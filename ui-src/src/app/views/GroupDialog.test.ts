@@ -154,6 +154,51 @@ describe('GroupDialog', () => {
     w.unmount();
   });
 
+  it('чекер Telegram: тумблера нет группе без адресов DC; выключенный уходит в политику как tgCheck off', async () => {
+    // группы без адресов DC тумблер не показывается
+    const plain = await makeDlg(GRP);
+    expect(plain.w.text()).not.toContain('Чекер Telegram');
+    plain.w.unmount();
+
+    // группе с адресами DC: включён по умолчанию, в политику tgCheck не шлётся
+    const offered: GroupView = { ...GRP, tgOffered: true };
+    const on = await makeDlg(offered);
+    const dlgOn = dlgOf(on.w);
+    expect(dlgOn.text()).toContain('Чекер Telegram');
+    const swOn = dlgOn.findAll('.uiswitch').find((x) => x.text().includes('Чекер Telegram'));
+    expect((swOn!.find('input').element as HTMLInputElement).checked).toBe(true);
+    await btnIn(dlgOn, 'Сохранить')[0].trigger('click');
+    await vi.waitFor(() => {
+      const putP = on.f.mock.calls.find((c) => (c[0] as string).endsWith('/mt/groups/g1/policy'));
+      expect(JSON.parse(putP![1]!.body as string)).not.toHaveProperty('tgCheck');
+    });
+    on.w.unmount();
+
+    // выключили: в политике tgCheck off, обратно включён - снова без поля
+    const off = await makeDlg({ ...offered, policy: { ...GRP.policy, tgCheck: 'off' } });
+    const dlgOff = dlgOf(off.w);
+    const swOff = dlgOff.findAll('.uiswitch').find((x) => x.text().includes('Чекер Telegram'));
+    expect((swOff!.find('input').element as HTMLInputElement).checked).toBe(false);
+    await swOff!.find('input').setValue(true);
+    await btnIn(dlgOff, 'Сохранить')[0].trigger('click');
+    await vi.waitFor(() => {
+      const putP = off.f.mock.calls.find((c) => (c[0] as string).endsWith('/mt/groups/g1/policy'));
+      expect(JSON.parse(putP![1]!.body as string)).not.toHaveProperty('tgCheck');
+    });
+    off.w.unmount();
+
+    const off2 = await makeDlg(offered);
+    const dlgOff2 = dlgOf(off2.w);
+    const swOff2 = dlgOff2.findAll('.uiswitch').find((x) => x.text().includes('Чекер Telegram'));
+    await swOff2!.find('input').setValue(false);
+    await btnIn(dlgOff2, 'Сохранить')[0].trigger('click');
+    await vi.waitFor(() => {
+      const putP = off2.f.mock.calls.find((c) => (c[0] as string).endsWith('/mt/groups/g1/policy'));
+      expect(JSON.parse(putP![1]!.body as string)).toMatchObject({ tgCheck: 'off' });
+    });
+    off2.w.unmount();
+  });
+
   it('list без IP и без роутера - тост «Пустой список», PUT policy не уходит', async () => {
     const { w, f } = await makeDlg(GRP);
     const dlg = dlgOf(w);

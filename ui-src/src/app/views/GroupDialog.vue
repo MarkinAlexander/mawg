@@ -45,6 +45,9 @@ const policyIface = ref('');
 const srcMode = ref<'' | 'all' | 'all+router' | 'list'>('all');
 const srcList = ref('');
 const srcRouter = ref(false);
+// галка стоит = чекер включён (по умолчанию); в политике хранится обратное:
+// tgCheck "off" только когда выключен
+const tgCheck = ref(true);
 const busy = ref(false);
 
 const isCascade = computed(() => !!props.group?.cascade);
@@ -116,6 +119,7 @@ watch(open, (v) => {
   srcMode.value = srcModeInitial(g);
   srcList.value = srcListInitial(g);
   srcRouter.value = !!pol.sourcesRouter;
+  tgCheck.value = pol.tgCheck !== 'off';
   if (!srcSupported.value && !isCascade.value) srcMode.value = 'all';
   if (srcVisible.value) void lan.refresh();
 });
@@ -142,6 +146,7 @@ async function save(): Promise<void> {
       sourcesMode: mode,
       sources,
       sourcesRouter: router,
+      ...(!tgCheck.value ? { tgCheck: 'off' as const } : {}),
     };
     await updateGroup(g.id, { name: nm, color: color.value, interface: iface.value });
     await setPolicy(g.id, policy);
@@ -175,7 +180,7 @@ async function save(): Promise<void> {
     >
       <span class="bicon"><UiIcon name="warn" /></span>
       <span class="btext">
-        Маршрут группы управляется набором «{{ props.group?.bundle }}»: набор держит группу на первом здоровом участнике и раз в минуту перезапишет выбор, сделанный здесь. Чтобы настроить маршрут в этом диалоге - уберите группу из набора.
+        Маршрут группы управляется набором «{{ props.group?.bundle }}»{{ tgCheck ? ' и чекером Telegram' : '' }}: {{ tgCheck ? 'чекер держит группу на участнике, через который отвечают дата-центры Telegram, и раз в минуту перезапишет выбор, сделанный здесь' : 'набор держит группу на первом здоровом участнике и раз в минуту перезапишет выбор, сделанный здесь' }}. Чтобы настроить маршрут в этом диалоге - уберите группу из набора.
         <a
           role="button"
           tabindex="0"
@@ -235,6 +240,13 @@ async function save(): Promise<void> {
     <UiHint
       v-else-if="!isCascade && !srcSupported"
       text="Подключённый MagiTrickle не поддерживает источники (нужен форк 0.8.2-rev3+). Обновите его - режимы появятся здесь."
+    />
+
+    <UiSwitch
+      v-if="props.group?.tgOffered"
+      v-model="tgCheck"
+      label="Чекер Telegram"
+      :hint="tgCheck ? 'Дата-центры Telegram проверяются прикладным запросом через туннель: при отказе группа уходит на запасной и возвращается сама' : 'Выключен: дата-центры Telegram не проверяются, туннель выбирают набор или политика группы'"
     />
 
     <template v-if="!isBlock">

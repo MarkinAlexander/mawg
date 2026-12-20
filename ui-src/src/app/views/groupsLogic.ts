@@ -80,6 +80,15 @@ export function degradedText(g: GroupView): string {
 // Чип есть у любой группы под чекером: текст - вердикт, подсказка - причина
 // и кандидаты (среди чего чекер выбирает туннель)
 export function tgChip(g: GroupView): { text: string; ok: boolean; tip: string } | null {
+  // выключен пользователем: адреса DC в правилах есть, чекер группу не ведёт
+  if (g.policy?.tgCheck === 'off') {
+    if (!g.tgOffered) return null;
+    return {
+      text: 'Telegram: чекер выключен',
+      ok: false,
+      tip: 'В правилах группы есть адреса дата-центров Telegram, но чекер для неё выключен: туннель выбирают набор или политика группы. Включить - в окне изменения группы.',
+    };
+  }
   const t = g.tg;
   if (!t) return null;
   const ok = t.alive;
