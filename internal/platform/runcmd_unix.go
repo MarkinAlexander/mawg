@@ -7,15 +7,21 @@ import (
 	"syscall"
 )
 
+// setupTreeKill - своя группа процессов: по таймауту убивается вся
+// группа, иначе у sh -c 'a | b' выживают осиротевшие участники пайплайна.
 func setupTreeKill(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-func killTree(cmd *exec.Cmd) {
+// killTree - вся группа (пайплайны shell-скриптов) и сам процесс. Зовётся
+// os/exec после того, как процесс уже запущен (WaitCancelDelay держит
+// ожидание до старта), поэтому Process здесь не пустой.
+func killTree(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
-		return
+		return nil
 	}
-	// вся группа (пайплайны shell-скриптов) и сам процесс
-	syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
+	// ESRCH - группа уже ушла
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
+	return nil
 }

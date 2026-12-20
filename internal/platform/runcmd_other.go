@@ -11,9 +11,12 @@ import (
 
 func setupTreeKill(cmd *exec.Cmd) {}
 
-func killTree(cmd *exec.Cmd) {
+// killTree - зовётся os/exec через cmd.Cancel после запуска процесса:
+// чтение cmd.Process синхронизировано со Start (гонка, поймана детектором
+// на VM 20.12).
+func killTree(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
-		return
+		return nil
 	}
-	cmd.Process.Kill()
+	return cmd.Process.Kill()
 }
