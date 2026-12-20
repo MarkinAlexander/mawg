@@ -171,6 +171,8 @@ func main() {
 	case "version":
 		fmt.Println(version)
 		return
+	case "tg-probe":
+		os.Exit(cmdTGProbe(flag.Args()[1:]))
 	}
 
 	plat := *platformName
