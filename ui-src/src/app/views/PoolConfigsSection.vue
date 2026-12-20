@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { UiBadge, UiBusyOverlay, UiButton, UiDialog, UiHelp, UiHint, UiIcon, UiSwitch } from '../../components/ui'
 import { usePoolActions } from '../../stores/pools'
+import { useConfirm } from '../../stores/confirm'
 import { useToast } from '../../stores/toast'
 import { useSecrets } from '../secrets'
 import { occupiedV4, nextFreeV4, providerOf, crossPoolCollisionOf } from './poolsLogic'
@@ -15,6 +16,7 @@ import { usePools, useStatus } from '../../stores/status'
 // едут wireguard-эндпоинтами движка (95-док), у нативных - обычная ротация.
 const props = defineProps<{ pool: PoolView }>();
 const { push } = useToast();
+const { confirm } = useConfirm();
 const a = usePoolActions();
 const secrets = useSecrets();
 const isEng = computed(() => props.pool.settings.engineMode === 'singbox');
@@ -92,6 +94,52 @@ function cfgAct(key: string, fn: () => Promise<void>): void {
   void run(key, fn);
 }
 const coolMin = (sec?: number) => Math.ceil((sec || 0) / 60);
+
+// массовое выделение и удаление конфигов (прод 20.12: 131 забаненный
+// конфиг одним махом, руками - никак). Выбранные хранятся файлами: после
+// обновления списка выбор не расползается
+const picked = ref<Set<string>>(new Set());
+const configs = computed(() => props.pool.configs || []);
+const allPicked = computed(() => configs.value.length > 0 && configs.value.every((c) => picked.value.has(c.file)));
+const somePicked = computed(() => picked.value.size > 0 && !allPicked.value);
+const allBox = ref<HTMLInputElement | null>(null);
+watch([somePicked, allPicked], async () => {
+  await nextTick();
+  // частичное выделение: чекбокс «все» показывает квадрат (indeterminate)
+  if (allBox.value) allBox.value.indeterminate = somePicked.value;
+}, { immediate: true });
+watch(configs, (list) => {
+  const alive = new Set(list.map((c) => c.file));
+  const kept = [...picked.value].filter((f) => alive.has(f));
+  if (kept.length !== picked.value.size) picked.value = new Set(kept);
+});
+function togglePick(file: string, on: boolean): void {
+  const next = new Set(picked.value);
+  if (on) next.add(file); else next.delete(file);
+  picked.value = next;
+}
+function toggleAll(): void {
+  picked.value = allPicked.value ? new Set() : new Set(configs.value.map((c) => c.file));
+}
+async function deletePicked(all: boolean): Promise<void> {
+  const files = all ? [] : [...picked.value];
+  const n = all ? configs.value.length : files.length;
+  if (!n) return;
+  const ok = await confirm({
+    title: all ? 'Удалить все конфиги?' : 'Удалить выбранные конфиги?',
+    text: all
+      ? `Будут удалены все ${n} конфигов пула «${props.pool.name}» вместе с активным. Пул тут же применит следующий свободный или уйдёт во фоллбэк. Отменить нельзя.`
+      : `Будут удалены конфигов: ${n}. Отменить нельзя.`,
+    okLabel: 'Удалить',
+  });
+  if (!ok) return;
+  await run('bulkdel', async () => {
+    const deleted = await a.delCfgs(props.pool.name, files);
+    picked.value = new Set();
+    push(`Удалено конфигов: ${deleted}`);
+    await refreshStatus();
+  });
+}
 
 // просмотр конфига как он сейчас лежит на роутере (слово владельца 20.11):
 // raw-файл, приватный режим блюрит через .secret (клик - раскрыть)
@@ -228,6 +276,38 @@ async function copyConfig(): Promise<void> {
       />
       <pre class="cfgview secret">{{ viewText }}</pre>
     </UiDialog>
+    <div
+      v-if="configs.length"
+      class="cfgbulk"
+    >
+      <label class="cfgpick">
+        <input
+          ref="allBox"
+          type="checkbox"
+          :checked="allPicked"
+          :disabled="!!busy"
+          @change="toggleAll"
+        >
+        все
+      </label>
+      <UiButton
+        variant="danger"
+        :disabled="!picked.size || !!busy"
+        :busy="busy === 'bulkdel'"
+        @click="deletePicked(false)"
+      >
+        удалить выбранные ({{ picked.size }})
+      </UiButton>
+      <UiButton
+        variant="ghost"
+        danger-icon
+        :disabled="!!busy"
+        tooltip="удалить все конфиги пула одним махом: например, когда провайдер забанил их"
+        @click="deletePicked(true)"
+      >
+        удалить все ({{ configs.length }})
+      </UiButton>
+    </div>
     <div class="cfglist">
       <div
         v-for="(c, i) in pool.configs || []"
@@ -235,6 +315,14 @@ async function copyConfig(): Promise<void> {
         class="cfgrow"
         :class="cfgRowClass(c)"
       >
+        <label class="cfgpick">
+          <input
+            type="checkbox"
+            :checked="picked.has(c.file)"
+            :disabled="!!busy"
+            @change="togglePick(c.file, ($event.target as HTMLInputElement).checked)"
+          >
+        </label>
         <span class="cfgmain">
           <span class="cfgname">{{ c.original }}</span>
           <UiBadge
@@ -353,6 +441,21 @@ async function copyConfig(): Promise<void> {
 </template>
 
 <style scoped>
+.cfgbulk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 4px 0 6px;
+}
+.cfgpick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--dim);
+}
 .cfg {
   margin-top: 10px;
   position: relative; /* якорь оверлея «идёт применение» */

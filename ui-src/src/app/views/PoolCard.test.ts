@@ -452,14 +452,16 @@ describe('PoolCard - мутации', () => {
     await vi.waitFor(() => expect(downBtn().attributes('disabled')).toBeUndefined());
 
     // строки перезапрашиваем - после refresh DOM мог перерисоваться
-    await w.findAll('.cfgrow')[0].find('input[type=checkbox]').setValue(false);
+    // в строке два чекбокса: выделение для массового удаления и тумблер
+    // «в ротации»; тесты тумблера берут его явно
+    await w.findAll('.cfgrow')[0].find('.cfgctl input[type=checkbox]').setValue(false);
     await vi.waitFor(() => {
       const t = f.mock.calls.find((c) => (c[0] as string).endsWith('/configs/a.conf/enable'));
       expect(JSON.parse(t![1]!.body as string)).toEqual({ enabled: false });
     });
     // busy общий на карточку - ждём сброса перед следующим кликом
     await vi.waitFor(() =>
-      expect(w.findAll('.cfgrow')[0].find('input[type=checkbox]').attributes('disabled')).toBeUndefined());
+      expect(w.findAll('.cfgrow')[0].find('.cfgctl input[type=checkbox]').attributes('disabled')).toBeUndefined());
 
     await w.findAll('.cfgrow')[2].findAll('button').find((b) => b.attributes('title') === 'удалить конфиг')!.trigger('click');
     await vi.waitFor(() => {

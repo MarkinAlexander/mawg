@@ -77,6 +77,14 @@ export function usePoolActions() {
     await api('DELETE', `/pools/${encodeURIComponent(name)}/configs/${encodeURIComponent(file)}`);
     void refresh();
   }
+  // массовое удаление: выбранное или всё (files пуст = все) - один запрос,
+  // одна запись на диск; возвращает сколько удалено
+  async function delCfgs(name: string, files: string[]): Promise<number> {
+    const body = files.length ? { files } : { all: true };
+    const r = await api<{ deleted: number }>('POST', `/pools/${encodeURIComponent(name)}/configs/delete`, body);
+    void refresh();
+    return r.deleted;
+  }
 
   // явное переключение интерфейса на конкретный конфиг (POST /activate,
   // сервер проверяет конфликт живых адресов)
@@ -211,7 +219,7 @@ export function usePoolActions() {
   }
 
   return {
-    act, del, upload, toggleCfg, moveCfg, delCfg, activateCfg, importPremium, switchPremiumCountry,
+    act, del, upload, toggleCfg, moveCfg, delCfg, delCfgs, activateCfg, importPremium, switchPremiumCountry,
     create, createFromSource, requestFree, inspect, slots, createSlot,
     refreshSource, update, rename, reissueFree, members, configText, engine, engineSelect, nodeOrder, engineToggle, engineRetest, smartCascade, references, readdress,
   };

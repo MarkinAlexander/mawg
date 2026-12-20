@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import PoolConfigsSection from './PoolConfigsSection.vue'
 import { useStatus } from '../../stores/status'
 import { useToast } from '../../stores/toast'
+import { useConfirm } from '../../stores/confirm'
 import type { PoolView, Status } from '../../api/types'
 
 // Просмотр конфига как он лежит на роутере (слово владельца 20.11):
@@ -101,5 +102,76 @@ describe('PoolConfigsSection - просмотр конфига', () => {
     expect(dlg!.querySelector('h3')?.textContent).toContain('nl-29.conf');
     expect(dlg!.querySelector('h3')?.textContent).not.toContain('активен');
     expect(dlg!.querySelector('.cfgview')?.textContent).toContain('10.2.0.4');
+  });
+});
+
+describe('PoolConfigsSection - массовое удаление', () => {
+  const calls: { url: string; method?: string; body?: string }[] = [];
+  function stub(): void {
+    calls.length = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+      calls.push({ url, method: init?.method, body: init?.body });
+      if (url.endsWith('/configs/delete')) return new Response(JSON.stringify({ ok: 'deleted', deleted: 2 }), { status: 200 });
+      return new Response('{}', { status: 200 });
+    }));
+  }
+
+  it('чекбоксы в строках и «все»: выбор считает кнопки, частичный выбор - indeterminate', async () => {
+    seed();
+    stub();
+    const w = mount(PoolConfigsSection, { props: { pool } });
+    const rows = w.findAll('.cfgrow .cfgpick input[type=checkbox]');
+    expect(rows.length).toBe(2);
+    const del = w.findAll('button').find((b) => b.text().startsWith('удалить выбранные'));
+    expect(del!.text()).toContain('(0)');
+    expect((del!.element as HTMLButtonElement).disabled).toBe(true);
+    expect(w.findAll('button').some((b) => b.text().startsWith('удалить все (2)'))).toBe(true);
+    await rows[0].setValue(true);
+    expect(w.findAll('button').find((b) => b.text().startsWith('удалить выбранные'))!.text()).toContain('(1)');
+    const all = w.find('.cfgbulk input[type=checkbox]').element as HTMLInputElement;
+    expect(all.indeterminate).toBe(true);
+    await w.find('.cfgbulk input[type=checkbox]').setValue(true);
+    expect(w.findAll('button').find((b) => b.text().startsWith('удалить выбранные'))!.text()).toContain('(2)');
+    w.unmount();
+  });
+
+  it('удалить выбранные: подтверждение, один запрос с файлами, сброс выбора', async () => {
+    seed();
+    stub();
+    const w = mount(PoolConfigsSection, { props: { pool } });
+    await w.findAll('.cfgrow .cfgpick input[type=checkbox]')[1].setValue(true);
+    await w.findAll('button').find((b) => b.text().startsWith('удалить выбранные'))!.trigger('click');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useConfirm().state.open).toBe(true);
+    expect(useConfirm().state.text).toContain('конфигов: 1');
+    useConfirm().ok();
+    await new Promise((r) => setTimeout(r, 0));
+    const del = calls.find((c) => c.url.endsWith('/configs/delete'));
+    expect(del).toBeTruthy();
+    expect(JSON.parse(del!.body as string)).toEqual({ files: ['nl-29.conf'] });
+    expect(useToast().toasts.list.map((t) => t.text)).toContain('Удалено конфигов: 2');
+    w.unmount();
+  });
+
+  it('удалить все: подтверждение называет число и пул, запрос с all, отмена ничего не шлёт', async () => {
+    seed();
+    stub();
+    const w = mount(PoolConfigsSection, { props: { pool } });
+    await w.findAll('button').find((b) => b.text().startsWith('удалить все'))!.trigger('click');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useConfirm().state.open).toBe(true);
+    expect(useConfirm().state.text).toContain('все 2 конфигов');
+    expect(useConfirm().state.text).toContain('protonb');
+    useConfirm().cancel();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.some((c) => c.url.endsWith('/configs/delete'))).toBe(false);
+
+    await w.findAll('button').find((b) => b.text().startsWith('удалить все'))!.trigger('click');
+    await new Promise((r) => setTimeout(r, 0));
+    useConfirm().ok();
+    await new Promise((r) => setTimeout(r, 0));
+    const del = calls.find((c) => c.url.endsWith('/configs/delete'));
+    expect(JSON.parse(del!.body as string)).toEqual({ all: true });
+    w.unmount();
   });
 });

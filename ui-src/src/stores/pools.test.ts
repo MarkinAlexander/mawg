@@ -63,6 +63,18 @@ describe('pool actions store', () => {
     expect(fd.get('files')).toBeTruthy();
   });
 
+  it('delCfgs: выбранные - files, пустой список - all; возвращает сколько удалено', async () => {
+    const f = apiStub();
+    vi.stubGlobal('fetch', f);
+    const a = usePoolActions();
+    await a.delCfgs('proton', ['nl-1.conf', 'nl-2.conf']);
+    await a.delCfgs('proton', []);
+    const calls = f.mock.calls.filter((c) => (c[0] as string).endsWith('/pools/proton/configs/delete'));
+    expect(calls.length).toBe(2);
+    expect(JSON.parse(calls[0]![1]!.body as string)).toEqual({ files: ['nl-1.conf', 'nl-2.conf'] });
+    expect(JSON.parse(calls[1]![1]!.body as string)).toEqual({ all: true });
+  });
+
   it('toggleCfg/moveCfg/delCfg: пути и тела; пустые файлы - экранированные в URL', async () => {
     const f = apiStub();
     vi.stubGlobal('fetch', f);
