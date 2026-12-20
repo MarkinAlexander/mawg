@@ -68,6 +68,9 @@ type bundleView struct {
 	// нет. Набор с мёртвой группой молча не переключает её (applyGroup
 	// Changes не находит id), пользователь должен видеть почему.
 	Issues []string `json:"issues,omitempty"`
+	// Tg - telegram-чекер: текущий туннель каждой группы и матрица
+	// (адрес DC, участник) последней проверки
+	Tg []rotator.TGGroupView `json:"tg,omitempty"`
 }
 
 // bundleRules - когда участник набора считается живым и гистерезис
@@ -111,7 +114,7 @@ func (s *Server) putBundleRules(w http.ResponseWriter, r *http.Request) {
 	}
 	source := map[string]string{store.HealthProbe: "по ответу пробы", store.HealthState: "по состоянию"}[req.HealthSource]
 	s.store.LogEvent("bundles", "rules", fmt.Sprintf("участник живой - %s, уход после %d проверок без ответа, возврат после %d с ответом", source, req.FailCycles, req.RestoreCycles))
-	s.engine.CheckBundlesNow()
+	s.engine.CheckBundlesSoon()
 	writeJSON(w, http.StatusOK, s.currentBundleRules())
 }
 
@@ -153,13 +156,36 @@ func (s *Server) bundleToView(b store.Bundle, liveGroups map[string]string) bund
 	return v
 }
 
-func (s *Server) getBundles(w http.ResponseWriter, r *http.Request) {
-	live := s.bundleLiveGroups()
-	out := []bundleView{}
-	for _, b := range s.store.Bundles() {
-		out = append(out, s.bundleToView(b, live))
+// bundleViews - наборы с живыми группами MT и состоянием чекера Telegram
+// по группам с адресами DC.
+func (s *Server) bundleViews(list []store.Bundle) []bundleView {
+	groups, _, err := s.mtSnapshotCached()
+	live := map[string]string{}
+	for _, g := range groups {
+		live[g.ID] = g.Name
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bundles": out})
+	if err != nil {
+		live = nil
+	}
+	tg := s.tgViews(groups)
+	if err != nil {
+		tg = nil
+	}
+	out := []bundleView{}
+	for _, b := range list {
+		v := s.bundleToView(b, live)
+		for _, id := range b.Groups {
+			if t, ok := tg[id]; ok {
+				v.Tg = append(v.Tg, t)
+			}
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func (s *Server) getBundles(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"bundles": s.bundleViews(s.store.Bundles())})
 }
 
 func (s *Server) createBundle(w http.ResponseWriter, r *http.Request) {
@@ -178,8 +204,8 @@ func (s *Server) createBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.LogEvent("bundle:"+b.Name, "create", "создан набор, участников: "+fmt.Sprint(len(b.Members)))
-	s.engine.CheckBundlesNow()
-	writeJSON(w, http.StatusOK, s.bundleToView(b, s.bundleLiveGroups()))
+	s.engine.CheckBundlesSoon()
+	writeJSON(w, http.StatusOK, s.bundleViews([]store.Bundle{b})[0])
 }
 
 func (s *Server) updateBundle(w http.ResponseWriter, r *http.Request) {
@@ -199,8 +225,8 @@ func (s *Server) updateBundle(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := s.store.Bundle(name)
 	s.store.LogEvent("bundle:"+name, "update", "изменён набор")
-	s.engine.CheckBundlesNow()
-	writeJSON(w, http.StatusOK, s.bundleToView(b, s.bundleLiveGroups()))
+	s.engine.CheckBundlesSoon()
+	writeJSON(w, http.StatusOK, s.bundleViews([]store.Bundle{b})[0])
 }
 
 func (s *Server) deleteBundle(w http.ResponseWriter, r *http.Request) {

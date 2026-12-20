@@ -224,7 +224,10 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 		// текущий интерфейс без рабочего IPv6, вернётся v6 - включится
 		// сама (слово владельца 19.12.2026)
 		BindingSuspended bool `json:"bindingSuspended,omitempty"`
+	// Tg - чекер Telegram: группа с адресами DC сама выбирает туннель
+	Tg *rotator.TGGroupView `json:"tg,omitempty"`
 	}
+	tg := s.tgViews(groups)
 	policies := map[string]store.GroupPolicy{}
 	for id, p := range s.store.GroupPoliciesAll() {
 		policies[id] = p
@@ -281,6 +284,9 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 			gv.Ipv6Status = rotator.IPv6StatusUnknown
 		}
 		gv.BindingSuspended = bindingSuspended[g.ID]
+		if t, ok := tg[g.ID]; ok {
+			gv.Tg = &t
+		}
 		seen[g.Interface] = true
 		out = append(out, gv)
 	}
