@@ -37,6 +37,10 @@ type tgGroup struct {
 	note       string                              // причина последнего решения
 	noteBad    bool                                // note - отказ текущего туннеля: снять при выздоровлении
 	stuck      bool                                // событие «никто не довозит» уже написано
+	order      []string                            // порядок кандидатов прошлого прохода
+	// orderChanged - порядок кандидатов изменился с прошлого прохода:
+	// возврат к приоритетному - по одной живой пробе, без полосы
+	orderChanged bool
 }
 
 func (e *Engine) tgGroupOfLocked(id string) *tgGroup {
@@ -357,7 +361,15 @@ func (e *Engine) checkTelegram(bundles []store.Bundle, slots []platform.SlotInfo
 			firstDev[first] = g.Interface
 		}
 		members, devices, usable, names := e.tgCandidates(*g, bundles, slots)
-		e.tgDecide(g, st, tgCandidateSet{members, devices, usable, names}, tick, moves)
+		if tgOrderChanged(st, devices) {
+			// пользователь правил порядок (состав, позиции) - это прямое
+			// указание, ждать полосу живых проб нечего: первый кандидат
+			// выше текущего, который ответит, сразу забирает группу
+			// (прод 20.12: tun3 подняли выше tun9, группа осталась на tun9)
+			st.orderChanged = true
+		}
+		c := tgCandidateSet{members, devices, usable, names}
+		e.tgDecide(g, st, c, tick, moves)
 	}
 	if tick {
 		// выключенные пользователем группы больше не ведём: состояние
@@ -421,6 +433,23 @@ func (e *Engine) tgWaitFirst() {
 // Var: тесты ужимают (и обнуляют, когда чекер не запущен).
 var tgStartupWait = 20 * time.Second
 
+// tgOrderChanged - порядок кандидатов группы изменился с прошлого прохода
+// (пользователь правил набор); запоминает новый порядок.
+func tgOrderChanged(st *tgGroup, devices []string) bool {
+	same := len(st.order) == len(devices)
+	for i := range devices {
+		if !same {
+			break
+		}
+		same = st.order[i] == devices[i]
+	}
+	if same {
+		return false
+	}
+	st.order = append(st.order[:0], devices...)
+	return len(st.order) > 0
+}
+
 func (e *Engine) tgBundleOf(id string, bundles []store.Bundle) string {
 	for _, b := range bundles {
 		for _, g := range b.Groups {
@@ -443,6 +472,10 @@ type tgCandidateSet struct {
 // первого кандидата, который довозит все узлы группы; вернуться к
 // приоритетному после restoreCycles живых проб.
 func (e *Engine) tgDecide(g *magitrickle.Group, st *tgGroup, c tgCandidateSet, tick bool, moves map[string]string) {
+	// флаг правки порядка живёт один проход: приоритетный ответил - группа
+	// уехала сразу; нет (мертва, не ответил) - дальше обычный гистерезис,
+	// иначе одна проба перебрасывала бы группу всегда
+	defer func() { st.orderChanged = false }()
 	cur := g.Interface
 	res := e.tgProbe(g, st, cur)
 	e.tgRemember(st, cur, res)
@@ -524,7 +557,11 @@ func (e *Engine) tgDecide(g *magitrickle.Group, st *tgGroup, c tgCandidateSet, t
 			}
 			e.tgRemember(st, d, e.tgProbe(g, st, d))
 			if st.tgHealthy(tgRow(st, d, st.targets)) {
-				if st.restoreOks[d]++; st.restoreOks[d] >= rules.restoreCycles {
+				need := rules.restoreCycles
+				if st.orderChanged {
+					need = 1
+				}
+				if st.restoreOks[d]++; st.restoreOks[d] >= need {
 					moves[g.ID] = d
 					st.fails, st.oks = 0, 0
 					st.note, st.noteBad = fmt.Sprintf("%s снова довозит - возвращён с %s", d, cur), false

@@ -583,3 +583,48 @@ func TestTGStartupKeepsGroupWhereCheckerLeftIt(t *testing.T) {
 	c.iface("dc2", "nwg5")
 	c.iface("dc4", "nwg7")
 }
+
+// группа стоит на запасном, приоритетный мёртв. Пользователь поднимает
+// запасной на первое место - порядок прямое указание, ничего менять не
+// надо. А вот когда группа на ВТОРОМ, а первый ожил только что - без
+// правки порядка ждём полосу. Главный сценарий прода: группа на tun9,
+// пользователь поднял tun3 выше - tun3 жив, группа обязана уехать на него
+// сразу, по одной пробе
+func TestTGOrderChangeMovesToRaisedCandidateAtOnce(t *testing.T) {
+	c := newTGCase(t)
+	c.tick(1)
+	// приоритетный мёртв для DC - группа уходит на запасной
+	c.killDC2("nwg7")
+	c.tick(3)
+	c.iface("dc2", "nwg5")
+	// пользователь поднимает ещё не текущий туннель выше: в стенде только
+	// два туннеля, поэтому поднимаем оживший приоритетный - он выше nwg5
+	// и был текущим раньше; но порядок тот же, полоса нужна
+	c.killDC2("nwg7", false)
+	c.tick(1)
+	c.iface("dc2", "nwg5") // полоса: одна проба не переводит
+
+	// а теперь правка порядка: сначала nwg5 был вторым, делаем его вторым
+	// снова после того как он стал первым - снимаем nwg7 совсем и вернём
+	c.st.UpdateBundle("tg", store.Bundle{Name: "tg", Members: []string{"backup"}, Groups: []string{"dc2", "dc4"}})
+	c.tick(1)
+	c.st.UpdateBundle("tg", store.Bundle{Name: "tg", Members: []string{"primary", "backup"}, Groups: []string{"dc2", "dc4"}})
+	// порядок только что менялся: живой приоритетный забирает группу сразу
+	c.tick(1)
+	c.iface("dc2", "nwg7")
+}
+
+// порядок не менялся: возврат к приоритетному - по-прежнему полоса из
+// restoreCycles живых проб, одна проба группу не перебрасывает
+func TestTGOrderUnchangedKeepsRestoreHysteresis(t *testing.T) {
+	c := newTGCase(t)
+	c.tick(1)
+	c.killDC2("nwg7")
+	c.tick(3)
+	c.iface("dc2", "nwg5")
+	c.killDC2("nwg7", false)
+	c.tick(1) // одна живая проба приоритетного
+	c.iface("dc2", "nwg5")
+	c.tick(3)
+	c.iface("dc2", "nwg7")
+}
