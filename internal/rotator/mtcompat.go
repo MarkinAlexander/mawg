@@ -191,7 +191,9 @@ func (e *Engine) tryApplyGroups(key string, mutate func(groups []magitrickle.Gro
 	defer cancel()
 	err := e.mt.MutateGroups(ctx, mutate)
 	if err == nil {
+		e.mtStateMu.Lock()
 		e.mtEverAlive = true
+		e.mtStateMu.Unlock()
 	}
 	return err
 }
@@ -220,14 +222,21 @@ func (e *Engine) waitMagitrickleAlive(max time.Duration) bool {
 // рестартим часто, живому после сбоя записи - редко. возвращает true,
 // если рестарт реально состоялся.
 func (e *Engine) healMagitrickle(key string, cooldown time.Duration) bool {
+	// решение и расход бюджета - под mtStateMu одним куском: иначе два
+	// одновременных сбоя записи оба проходили проверку кулдауна и оба
+	// рестартили демон. Сам рестарт и журнал - вне замка
+	e.mtStateMu.Lock()
 	if e.now().Sub(e.mtHealAt) < cooldown {
+		e.mtStateMu.Unlock()
 		return false
 	}
 	if !e.mtRestartBudget() {
+		e.mtStateMu.Unlock()
 		e.store.LogEvent(key, "magitrickle", "кап автоперезапусков MT исчерпан (6/час) - не молочу по мёртвому, разберитесь с демоном")
 		return false
 	}
 	e.mtHealAt = e.now()
+	e.mtStateMu.Unlock()
 	if err := e.backend.RestartMagitrickle(); err != nil {
 		e.store.LogEvent(key, "magitrickle", "автоперезапуск не удался: "+err.Error())
 		return false

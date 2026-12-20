@@ -472,12 +472,15 @@ func TestTGLoopRunsWhileEngineLockHeld(t *testing.T) {
 	}
 	t.Cleanup(func() { tgDial = oldDial })
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	// период чекера меняется ДО старта горутины: цикл читает tgEvery при
+	// создании тикера, менять её под работающим циклом - гонка
 	oldEvery := tgEvery
-	defer func() { tgEvery = oldEvery }()
-	// период чекера - короткий, чтобы тест не ждал минуту
 	setTGEvery(20 * time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		tgEvery = oldEvery
+	})
 	go e.tgLoop(ctx)
 
 	// основной цикл занят: держим замок движка, как применение ротации

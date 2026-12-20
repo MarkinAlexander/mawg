@@ -3,8 +3,8 @@ package rotator
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"net"
+	"net/netip"
 	"time"
 
 	"mawg/internal/magitrickle"
@@ -59,18 +59,27 @@ func (e *Engine) monitorMagitrickle() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if !e.mt.Available(ctx) {
-		if e.mtEverAlive {
+		e.mtStateMu.Lock()
+		wasAlive := e.mtEverAlive
+		e.mtStateMu.Unlock()
+		if wasAlive {
 			e.store.LogEvent("magitrickle", "monitor", "magitrickle не отвечает")
 			e.healMagitrickle("monitor", time.Minute)
 		}
 		return
 	}
-	if !e.mtEverAlive {
-		e.mtEverAlive = true
+	e.mtStateMu.Lock()
+	first := !e.mtEverAlive
+	e.mtEverAlive = true
+	due := e.now().Sub(e.mtSyncAt) >= time.Minute
+	if due {
+		e.mtSyncAt = e.now()
+	}
+	e.mtStateMu.Unlock()
+	if first {
 		return
 	}
-	if e.now().Sub(e.mtSyncAt) >= time.Minute {
-		e.mtSyncAt = e.now()
+	if due {
 		// DNS-проба через MT: клин save-пути MT (прод-Кинетик 18-19.12)
 		// убивал DNS-листенеры 3553 при живом API - LAN DNS стоял, а mawg
 		// считал MT здоровым (API-пинг проходил) и не рестартил. Теперь
