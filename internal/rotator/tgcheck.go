@@ -387,9 +387,9 @@ func (e *Engine) checkTelegram(bundles []store.Bundle, slots []platform.SlotInfo
 // tgManagedGroups - группы под чекером для прохода наборов (без проб):
 // результат последнего прохода чекера. Он ходит в своей горутине и
 // хранит его здесь; повторное чтение MT в проходе наборов при лежащем MT
-// стоило бы таймаут на каждом тике. До первого прохода пусто: набор ведёт
-// группы как обычно, первый проход чекера (до минуты) забирает их себе.
+// стоило бы таймаут на каждом тике.
 func (e *Engine) tgManagedGroups() map[string]bool {
+	e.tgWaitFirst()
 	e.tgMu.Lock()
 	defer e.tgMu.Unlock()
 	out := make(map[string]bool, len(e.tgManaged))
@@ -398,6 +398,28 @@ func (e *Engine) tgManagedGroups() map[string]bool {
 	}
 	return out
 }
+
+// tgWaitFirst - пропустить окно старта: один раз за жизнь движка дождаться
+// первого прохода чекера, но не дольше tgStartupWait. Пока список пуст,
+// набор считает группы набора обычными и уносит группу с адресами DC на
+// первого генерически живого участника - мёртвого для Telegram (прод
+// 20.12, kinetic23: старт 16:51, группа на proton в 16:52).
+//
+// Чекер не запущен (тесты без Start) - ждать нечего: канал не закрыт,
+// срабатывает таймаут, за это время тесты ужимают его до нуля. Зависший
+// чекер не останавливает наборы дольше tgStartupWait.
+func (e *Engine) tgWaitFirst() {
+	e.tgFirstOnce.Do(func() {
+		select {
+		case <-e.tgFirst:
+		case <-time.After(tgStartupWait):
+		}
+	})
+}
+
+// tgStartupWait - сколько проход наборов ждёт первого прохода чекера.
+// Var: тесты ужимают (и обнуляют, когда чекер не запущен).
+var tgStartupWait = 20 * time.Second
 
 func (e *Engine) tgBundleOf(id string, bundles []store.Bundle) string {
 	for _, b := range bundles {

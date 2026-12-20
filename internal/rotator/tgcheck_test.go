@@ -117,6 +117,12 @@ func newTGCase(t *testing.T) *tgCase {
 	fb.SetProbe("backup", true)
 	c.fb = fb
 	c.e = New(st, fb, magitrickle.New(mt.URL))
+	// чекер в стендe не запущен через Start: ожидание первого прохода
+	// стоило бы 20с на каждом тесте. Регрессионный тест старта включает
+	// его обратно - там ждёт настоящий tgLoop
+	oldWait := tgStartupWait
+	tgStartupWait = 0
+	t.Cleanup(func() { tgStartupWait = oldWait })
 	c.cl = &clock{t: time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)}
 	c.e.Clock = c.cl.Now
 	// применить и подтвердить пробой: обычный набор считает пул живым
@@ -557,4 +563,23 @@ func (c *tgCase) setTgCheck(id string, off bool) {
 	if err := c.st.SetGroupPolicy(id, &pol); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+// старт mawg: тик наборов приходит раньше, чем чекер завершит первый
+// проход. Группа с адресами DC стоит на запасном (так её оставил чекер до
+// рестарта), первый участник генерически жив, но мёртв для DC. Без защиты
+// набор унёс бы её на первого - и телеграм умирает (прод 20.12, kinetic23).
+func TestTGStartupKeepsGroupWhereCheckerLeftIt(t *testing.T) {
+	c := newTGCase(t)
+	c.killDC2("nwg7")
+	(*c.state)[0].Interface = "nwg5"
+	// настоящий старт: чекер идёт в своей горутине и сразу делает первый
+	// проход (гистерезис: чтобы не переводить, DC через запасной жив)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tgStartupWait = 20 * time.Second
+	go c.e.tgLoop(ctx)
+	c.e.checkBundles(true)
+	c.iface("dc2", "nwg5")
+	c.iface("dc4", "nwg7")
 }

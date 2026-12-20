@@ -63,17 +63,21 @@ type Engine struct {
 	ipv6RoutesAt time.Time
 	ipv6RoutesOK bool
 
-	casc       *cascade.Manager
-	sniqW      *sniqWorker
-	tgMu       sync.Mutex
-	tg         map[string]*tgGroup // telegram-чекер: id группы -> состояние
-	tgTick     int                 // тики чекера (своя горутина)
-	tgManaged  map[string]bool     // группы последнего прохода чекера
-	tgKick     chan struct{}       // ручной запуск прохода чекера
-	tickN      int
-	polFails   map[string]int
-	polOks     map[string]int
-	polSamples map[string]*probeCacheEntry
+	casc      *cascade.Manager
+	sniqW     *sniqWorker
+	tgMu      sync.Mutex
+	tg        map[string]*tgGroup // telegram-чекер: id группы -> состояние
+	tgTick    int                 // тики чекера (своя горутина)
+	tgManaged map[string]bool     // группы последнего прохода чекера
+	tgKick    chan struct{}       // ручной запуск прохода чекера
+	// закрывается, когда первый проход чекера записал свои группы:
+	// проход наборов ждёт его перед первым своим тиком (один раз)
+	tgFirst     chan struct{}
+	tgFirstOnce sync.Once
+	tickN       int
+	polFails    map[string]int
+	polOks      map[string]int
+	polSamples  map[string]*probeCacheEntry
 	// degStaleMiss - счётчик циклов, сколько флаг degraded указывает на
 	// несуществующий исходный интерфейс (clearStaleDegraded)
 	degStaleMiss map[string]int
@@ -122,6 +126,7 @@ func New(st *store.Store, b platform.Backend, mt *magitrickle.Client) *Engine {
 		lastApply:     map[string]time.Time{},
 		bundleTrust:   map[string]*bundleTrust{},
 		tgKick:        make(chan struct{}, 1),
+		tgFirst:       make(chan struct{}),
 		tg:            map[string]*tgGroup{},
 		probeCache:    map[probeCacheKey]*probeCacheEntry{},
 		tunnelAddrs:   map[string]string{},
