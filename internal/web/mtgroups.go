@@ -226,6 +226,9 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 		BindingSuspended bool `json:"bindingSuspended,omitempty"`
 	// Tg - чекер Telegram: группа с адресами DC сама выбирает туннель
 	Tg *rotator.TGGroupView `json:"tg,omitempty"`
+	// TgOffered - в правилах группы есть адреса DC: чекер ей предлагается
+	// (включён по умолчанию; выключен - policy.tgCheck == "off")
+	TgOffered bool `json:"tgOffered,omitempty"`
 	}
 	tg := s.tgViews(groups)
 	policies := map[string]store.GroupPolicy{}
@@ -287,6 +290,7 @@ func (s *Server) mtGroupsView(w http.ResponseWriter, r *http.Request, groups []m
 		if t, ok := tg[g.ID]; ok {
 			gv.Tg = &t
 		}
+		gv.TgOffered = rotator.TGOffered(g)
 		seen[g.Interface] = true
 		out = append(out, gv)
 	}

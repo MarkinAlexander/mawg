@@ -57,6 +57,7 @@ func (s *Server) mtSetPolicy(w http.ResponseWriter, r *http.Request) {
 		SourcesMode   string   `json:"sourcesMode"` // "" | all | all+router | list
 		Sources       []string `json:"sources"`
 		SourcesRouter bool     `json:"sourcesRouter"`
+		TgCheck       string   `json:"tgCheck"` // "" | off
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, err)
@@ -123,6 +124,7 @@ func (s *Server) mtSetPolicy(w http.ResponseWriter, r *http.Request) {
 		SourcesMode:   req.SourcesMode,
 		Sources:       userSources,
 		SourcesRouter: req.SourcesRouter,
+		TgCheck:       req.TgCheck,
 	}
 	if pol.OnDead == store.PolicyIface && pol.Iface == "" {
 		writeErr(w, fmt.Errorf("укажите запасной интерфейс"))

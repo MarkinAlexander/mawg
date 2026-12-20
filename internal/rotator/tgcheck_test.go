@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,6 +161,7 @@ func (c *tgCase) tick(n int) {
 	// часы до минутной DNS-пробы MT (на машине разработки 3553 молчит)
 	for i := 0; i < n; i++ {
 		c.cl.Add(time.Second)
+		c.e.tgPass(true)
 		c.e.checkBundles(true)
 	}
 }
@@ -417,7 +419,8 @@ func (c *tgCase) killPool(name string) {
 // генерически живого участника)
 func TestTGManualBeforeFirstTickIsSilent(t *testing.T) {
 	c := newTGCase(t)
-	c.e.CheckBundlesNow()
+	c.e.tgPass(false)
+	c.e.checkBundles(false)
 	c.iface("dc2", "nwg7")
 	c.iface("dc4", "nwg7")
 	if c.eventsContain("не отвечает") {
@@ -439,8 +442,119 @@ func TestTGMTUnreadableKeepsGroupOffGenericChoice(t *testing.T) {
 	c.tick(1)
 	c.fb2(false)
 	c.killPool("primary") // генерически мёртв: обычный набор ушёл бы на запасной
-	c.mtFail = true      // после: код пула ждёт MT по 90с
+	c.mtFail = true       // после: код пула ждёт MT по 90с
 	c.tick(3)
 	c.iface("dc2", "nwg7")
 	c.iface("dc4", "nwg7")
+}
+
+// чекер ходит в своей горутине: пока основной цикл держит замок движка
+// (применение ротации пула - до минуты), чекер успевает пройти несколько
+// раз. Раньше он шёл внутри домашки основного цикла и ждал замок.
+func TestTGLoopRunsWhileEngineLockHeld(t *testing.T) {
+	c := newTGCase(t)
+	e := c.e
+	e.tgPass(true) // цели заполнены, группа под чекером
+	// подменить пробу на счётчик: каждый проход чекера - плюс один
+	var passes atomic.Int32
+	oldDial := tgDial
+	tgDial = func(ctx context.Context, device, addr string) (net.Conn, error) {
+		if device == "nwg7" {
+			passes.Add(1)
+		}
+		return oldDial(ctx, device, addr)
+	}
+	t.Cleanup(func() { tgDial = oldDial })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	oldEvery := tgEvery
+	defer func() { tgEvery = oldEvery }()
+	// период чекера - короткий, чтобы тест не ждал минуту
+	setTGEvery(20 * time.Millisecond)
+	go e.tgLoop(ctx)
+
+	// основной цикл занят: держим замок движка, как применение ротации
+	e.actMu.Lock()
+	unlocked := make(chan struct{})
+	go func() {
+		c.cl.Add(2 * time.Second)
+		e.actMu.Unlock()
+		close(unlocked)
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	before := passes.Load()
+	for passes.Load() == before && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	<-unlocked
+	if got := passes.Load(); got <= before {
+		t.Fatalf("чекер не прошёл ни разу, пока движок держал замок (проб %d)", got-before)
+	}
+}
+
+// сохранение набора из панели дважды подряд: ручные проходы и проход
+// чекера идут одновременно и сериализуются замком движка, состояние
+// набора не портится
+func TestTGConcurrentManualChecksAreSafe(t *testing.T) {
+	c := newTGCase(t)
+	c.tick(1)
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if i%2 == 0 {
+				c.e.tgPass(false)
+			} else {
+				c.e.checkBundles(false)
+			}
+		}(i)
+	}
+	wg.Wait()
+	c.iface("dc2", "nwg7")
+	c.iface("dc4", "nwg7")
+}
+
+// выключатель чекера на группе: пользователю телеграм нужен не в ущерб
+// остальным сервисам - группа с адресами DC возвращается под обычный
+// набор и никуда не гоняется. Включение возвращает её чекеру.
+func TestTGCheckSwitchOffReturnsGroupToBundle(t *testing.T) {
+	c := newTGCase(t)
+	c.tick(1)
+	c.iface("dc2", "nwg7")
+
+	// выключаем: DC2 мёртв через приоритетный, но чекер группы не трогает
+	c.setTgCheck("dc2", true)
+	c.killDC2("nwg7")
+	c.tick(6)
+	c.iface("dc2", "nwg7")
+	for _, ev := range c.st.Events() {
+		if strings.Contains(ev.Message, "tg-dc2") {
+			t.Fatalf("чекер тронул выключенную группу: %+v", ev)
+		}
+	}
+	// состояния чекера по группе больше нет - чип в панели снимается
+	if v := c.e.TGViews(*c.state, c.st.Bundles())["dc2"]; v.GroupID != "" {
+		t.Fatalf("состояние чекера осталось: %+v", v)
+	}
+
+	// включаем обратно: чекер снова ведёт, DC2 мёртв - уходит на запасной
+	c.setTgCheck("dc2", false)
+	c.tick(4)
+	c.iface("dc2", "nwg5")
+}
+
+// setTgCheck - переключить чекер Telegram группы (off = выключен).
+func (c *tgCase) setTgCheck(id string, off bool) {
+	c.t.Helper()
+	pol := c.st.GroupPolicy(id)
+	if off {
+		pol.TgCheck = "off"
+	} else {
+		pol.TgCheck = ""
+	}
+	if err := c.st.SetGroupPolicy(id, &pol); err != nil {
+		c.t.Fatal(err)
+	}
 }

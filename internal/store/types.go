@@ -368,11 +368,19 @@ type GroupPolicy struct {
 	Iface  string `json:"iface,omitempty"` // для OnDead == "iface"
 
 	SourcesMode   string   `json:"sourcesMode,omitempty"`   // "" | "all" | "all+router" | "list"
+	// TgCheck - чекер Telegram для группы с адресами DC: "" | "off".
+	// Пусто = включён (детект по подсетям DC предлагает, а не навязывает:
+	// пользователю телеграм может быть нужен не в ущерб остальным сервисам,
+	// слово владельца 20.12.2026). Выключенная группа не входит и в кандидаты.
+	TgCheck       string   `json:"tgCheck,omitempty"`
 	Sources       []string `json:"sources,omitempty"`       // список юзера для "list"
 	SourcesRouter bool     `json:"sourcesRouter,omitempty"` // "list": включить адреса роутера
 }
 
 func (p GroupPolicy) Default() bool { return p.OnDead == "" }
+
+// TgCheckOff - чекер Telegram для группы выключен пользователем.
+func (p GroupPolicy) TgCheckOff() bool { return p.TgCheck == "off" }
 
 // SourcesEmpty - источниковый режим не задан или дефолтный (вся локалка,
 // без роутера): запись политики с таким режимом хранить не нужно.

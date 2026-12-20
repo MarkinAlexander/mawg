@@ -311,30 +311,27 @@ func (e *Engine) tgCandidates(g magitrickle.Group, bundles []store.Bundle, slots
 }
 
 // checkTelegram - проход по группам с адресами DC Telegram: каждая сама
-// выбирает туннель среди своих кандидатов. Возвращает переводы (применяет
-// вызывающий под actMu) и id управляемых групп - общий набор их не трогает,
-// у них свой выбор. Пробы идут без замка движка. tick=false - ручной
-// запуск после правки: решений нет, только оценка текущего туннеля.
-func (e *Engine) checkTelegram(bundles []store.Bundle, slots []platform.SlotInfo, tick bool) (map[string]string, map[string]bool) {
+// выбирает туннель среди своих кандидатов. Возвращает id управляемых групп
+// (общий набор их не трогает - у них свой выбор); переводы применяет сам
+// под замком движка, пробы идут без замка. tick=false - ручной запуск:
+// решений нет, только оценка текущего туннеля.
+func (e *Engine) checkTelegram(bundles []store.Bundle, slots []platform.SlotInfo, tick bool) map[string]bool {
 	managed := map[string]bool{}
-	// MT не читается: группы наборов считаем управляемыми - иначе общий
-	// выбор унёс бы их на первого генерически живого участника
-	allManaged := func() (map[string]string, map[string]bool) {
-		for _, b := range bundles {
-			for _, id := range b.Groups {
-				managed[id] = true
-			}
-		}
-		return map[string]string{}, managed
-	}
 	if e.mt == nil {
-		return map[string]string{}, map[string]bool{} // чекера нет - группы ведёт набор
+		return managed // чекера нет - группы ведёт набор
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	groups, err := e.mt.GroupsWithRules(ctx)
 	if err != nil {
-		return allManaged() // MT лежит - переводить нечем, вернёмся следующим тиком
+		// MT не читается: группы наборов считаем управляемыми - иначе
+		// общий выбор унёс бы их на первого генерически живого участника
+		for _, b := range bundles {
+			for _, id := range b.Groups {
+				managed[id] = true
+			}
+		}
+		return managed
 	}
 	moves := map[string]string{}
 	firstDev := map[string]string{} // набор -> туннель первой его tg-группы
@@ -342,12 +339,12 @@ func (e *Engine) checkTelegram(bundles []store.Bundle, slots []platform.SlotInfo
 	e.tgMu.Lock()
 	for i := range groups {
 		g := &groups[i]
-		if !g.Enable || !tgManaged(*g) {
+		if !g.Enable || !e.tgWanted(*g) {
 			continue
 		}
 		managed[g.ID] = true
 		st := e.tgGroupOfLocked(g.ID)
-		if tick && (len(st.targets) == 0 || e.tickN%10 == 0) {
+		if tick && (len(st.targets) == 0 || e.tgTick%10 == 0) {
 			st.targets, st.v6 = tgTargets(*g), tgV6Targets(*g)
 		}
 		if len(st.targets) == 0 {
@@ -362,11 +359,44 @@ func (e *Engine) checkTelegram(bundles []store.Bundle, slots []platform.SlotInfo
 		members, devices, usable, names := e.tgCandidates(*g, bundles, slots)
 		e.tgDecide(g, st, tgCandidateSet{members, devices, usable, names}, tick, moves)
 	}
+	if tick {
+		// выключенные пользователем группы больше не ведём: состояние
+		// снимаем, иначе чип и кандидаты оставались в панели
+		for id := range e.tg {
+			if !managed[id] {
+				delete(e.tg, id)
+			}
+		}
+		e.tgTick++
+	}
 	e.tgMu.Unlock()
 	for name, dev := range firstDev {
 		e.store.MutateBundleState(name, func(s *store.BundleState) { s.Member = dev })
 	}
-	return moves, managed
+	if len(moves) > 0 && tick {
+		e.actMu.Lock()
+		e.tgApply(moves)
+		e.actMu.Unlock()
+	}
+	e.tgMu.Lock()
+	e.tgManaged = managed
+	e.tgMu.Unlock()
+	return managed
+}
+
+// tgManagedGroups - группы под чекером для прохода наборов (без проб):
+// результат последнего прохода чекера. Он ходит в своей горутине и
+// хранит его здесь; повторное чтение MT в проходе наборов при лежащем MT
+// стоило бы таймаут на каждом тике. До первого прохода пусто: набор ведёт
+// группы как обычно, первый проход чекера (до минуты) забирает их себе.
+func (e *Engine) tgManagedGroups() map[string]bool {
+	e.tgMu.Lock()
+	defer e.tgMu.Unlock()
+	out := make(map[string]bool, len(e.tgManaged))
+	for id := range e.tgManaged {
+		out[id] = true
+	}
+	return out
 }
 
 func (e *Engine) tgBundleOf(id string, bundles []store.Bundle) string {
@@ -529,9 +559,20 @@ func (e *Engine) tgApply(moves map[string]string) {
 	}
 }
 
-// tgManaged - группа содержит включённые subnet-правила с адресами DC
-// Telegram: чекер ведёт её сам, без настройки.
-func tgManaged(g magitrickle.Group) bool { return len(tgTargets(g)) > 0 }
+// tgWanted - группа содержит включённые subnet-правила с адресами DC
+// Telegram и чекер для неё не выключен пользователем: тогда чекер ведёт
+// её сам. Детект по подсетям - предложение, а не обязанность: выключенная
+// группа возвращается обычным механизмам (набору, политике).
+// TGOffered - в правилах группы есть адреса DC Telegram: чекер ей
+// предлагается (панель показывает выключатель и чип «чекер выключен»).
+func TGOffered(g magitrickle.Group) bool { return len(tgTargets(g)) > 0 }
+
+func (e *Engine) tgWanted(g magitrickle.Group) bool {
+	if e.store.GroupPolicy(g.ID).TgCheckOff() {
+		return false
+	}
+	return len(tgTargets(g)) > 0
+}
 
 // TGMemberVerdict - сводка по кандидату для панели: довозит ли он адреса
 // этой группы.

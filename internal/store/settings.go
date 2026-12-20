@@ -429,13 +429,17 @@ func (s *Store) SetGroupPolicy(id string, p *GroupPolicy) error {
 	if p != nil && p.OnDead != "" && p.OnDead != "direct" && p.OnDead != "iface" {
 		return fmt.Errorf("невалидный режим отвала %q", p.OnDead)
 	}
+	if p != nil && p.TgCheck != "" && p.TgCheck != "off" {
+		return fmt.Errorf("невалидный режим чекера Telegram %q", p.TgCheck)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.root.Settings.GroupPolicies == nil {
 		s.root.Settings.GroupPolicies = map[string]GroupPolicy{}
 	}
-	// запись живёт, пока задан хоть один из разделов: отвал или источники
-	if p == nil || (p.OnDead == "" && p.SourcesEmpty()) {
+	// запись живёт, пока задан хоть один из разделов: отвал, источники или
+	// выключенный чекер Telegram
+	if p == nil || (p.OnDead == "" && p.SourcesEmpty() && p.TgCheck == "") {
 		delete(s.root.Settings.GroupPolicies, id)
 	} else {
 		s.root.Settings.GroupPolicies[id] = *p
