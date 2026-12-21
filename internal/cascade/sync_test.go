@@ -184,3 +184,65 @@ func TestSyncPoolRulesRebuild(t *testing.T) {
 		t.Fatalf("событий выключения после удаления пула %d, want 2", n)
 	}
 }
+
+// Прод 21.12: reconcile форка rev25+ каждые 30с приводит iptables к модели
+// желаний и сносит наш builtin-хук как legacy-мусор, мы возвращаем его
+// каждую минуту - вечное мигание и событие в журнале. Если форк сам прыгает
+// группу из общей MT_OUTPUT (топология rev27+), роутерный трафик он
+// классифицирует сам: наш хук - дубль, SyncHooks обязан его снять, нового
+// не ставить и исключения в цепочку не вписывать (их место - правила
+// группы, они живут в модели желаний форка).
+func TestSyncHooksYieldsToForkOutputTopology(t *testing.T) {
+	magitrickle.SetShadowStorage(nil, nil)
+	ipt := &exclIpt{chains: map[string][]string{
+		"MT_g1":     {},
+		"MT_OUTPUT": {"-j MT_g1"},
+		"OUTPUT":    {"-j MT_OUTPUT", "-j MT_g1"}, // старый хук ещё висит
+	}}
+	m := exclFixture(t, ipt, []magitrickle.Group{{ID: "g1", Name: "каскад", Interface: "nwg2", Enable: true}})
+	// каскад с via-пулом: у старого кода есть что исключать в цепочке
+	st := m.Store
+	if _, err := st.CreatePool("warp", store.PoolSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	conf := "[Interface]\nPrivateKey=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaAAA=\nAddress=10.1.0.2/32\n[Peer]\nPublicKey=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbBBB=\nEndpoint=162.159.192.6:2408\nAllowedIPs=0.0.0.0/0\n"
+	parsed, err := wgconf.IngestFile("w.conf", []byte(conf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.AddConfigs("warp", parsed); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCascades([]store.CascadeEntry{{Group: "g1", Name: "x через warp", Source: "pool:x", Via: "pool:warp"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	m.SyncHooks()
+
+	ipt.mu.Lock()
+	defer ipt.mu.Unlock()
+	if got := strings.Join(ipt.chains["OUTPUT"], "|"); got != "-j MT_OUTPUT" {
+		t.Fatalf("OUTPUT = %q, хочу только прыжок форка MT_OUTPUT: дубль не снят", got)
+	}
+	if len(ipt.chains["MT_g1"]) != 0 {
+		t.Fatalf("в цепочку группы вписаны RETURN-исключения: %v - при топологии форка их место в правилах группы", ipt.chains["MT_g1"])
+	}
+}
+
+// Старая топология (до rev27): MT_OUTPUT нет, роутерный трафик никто не
+// классифицирует - хук по-прежнему наш, исключения в цепочке.
+func TestSyncHooksKeepsHookOnOldTopology(t *testing.T) {
+	ipt := &exclIpt{chains: map[string][]string{
+		"MT_g1": {},
+	}}
+	m := exclFixture(t, ipt, []magitrickle.Group{{ID: "g1", Name: "каскад", Interface: "nwg2", Enable: true}})
+	if err := m.Store.SetCascades([]store.CascadeEntry{{Group: "g1", Name: "x через warp", Source: "pool:x", Via: "pool:warp"}}); err != nil {
+		t.Fatal(err)
+	}
+	m.SyncHooks()
+	ipt.mu.Lock()
+	defer ipt.mu.Unlock()
+	if got := strings.Join(ipt.chains["OUTPUT"], "|"); got != "-j MT_g1" {
+		t.Fatalf("OUTPUT = %q, хочу наш хук -j MT_g1", got)
+	}
+}

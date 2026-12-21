@@ -304,7 +304,7 @@ func (m *Manager) Create(ctx context.Context, source, via string, hosts []string
 	for _, d := range domains {
 		resolutions[d] = m.resolve(ctx, d)
 	}
-	rules := BuildRules(ruleHosts, resolutions)
+	rules := BuildRules(ruleHosts, resolutions, m.viaAddrs(via))
 	if len(rules) == 0 {
 		return magitrickle.Group{}, fmt.Errorf("не получилось собрать правила каскада")
 	}
@@ -637,7 +637,7 @@ func (m *Manager) syncRules(ctx context.Context, entry store.CascadeEntry, hosts
 	for _, d := range domains {
 		resolutions[d] = m.resolve(ctx, d)
 	}
-	need := BuildRules(hosts, resolutions)
+	need := BuildRules(hosts, resolutions, m.viaAddrs(entry.Via))
 	groups, err := m.MT.GroupsWithRules(ctx)
 	if err != nil {
 		return

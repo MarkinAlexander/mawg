@@ -2,8 +2,10 @@ package cascade
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"os/exec"
 	"strings"
 	"time"
@@ -32,6 +34,18 @@ func (m *Manager) viaEndpointIPs(via string) []string {
 		cancel()
 	}
 	return ips
+}
+
+// viaAddrs - эндпоинты туннеля via как адреса для вычитания из правил
+// каскада (антицикл, см. BuildRules).
+func (m *Manager) viaAddrs(via string) []netip.Addr {
+	var out []netip.Addr
+	for _, s := range m.viaEndpointIPs(via) {
+		if a, err := netip.ParseAddr(s); err == nil && a.Is4() {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // FlushConns чистит conntrack: залипший connmark тащит поток в мёртвый путь.
@@ -80,7 +94,13 @@ func normalizeHost(h string) string {
 }
 
 // BuildRules: домены дублируются A-записями - трафик туннеля идёт мимо DNS.
-func BuildRules(hosts []string, resolutions map[string][]string) []magitrickle.Rule {
+// exclude - адреса туннеля via (антицикл): пакеты самого туннеля-посредника
+// не должны маркироваться группой. Раньше это делали RETURN-правилами внутри
+// цепочки группы, но форк сверяет цепочку с моделью желаний каждые 30с и
+// нашу правку сносит флашем (прод 21.12); дырки в правилах живут в самой
+// модели. Резолв домена, совпавший с via-эндпоинтом, покрыть нельзя -
+// редкий случай двух туннелей на одном сервере.
+func BuildRules(hosts []string, resolutions map[string][]string, exclude []netip.Addr) []magitrickle.Rule {
 	seen := map[string]bool{}
 	var rules []magitrickle.Rule
 	add := func(t, v string) {
@@ -91,25 +111,61 @@ func BuildRules(hosts []string, resolutions map[string][]string) []magitrickle.R
 		seen[key] = true
 		rules = append(rules, magitrickle.Rule{Type: t, Rule: v, Enable: true})
 	}
+	addSubnet := func(v string) {
+		p, err := netip.ParsePrefix(v)
+		if err != nil || p.Addr().Is6() || len(exclude) == 0 {
+			add("subnet", v)
+			return
+		}
+		for _, piece := range prefixMinusIPs(p, exclude) {
+			add("subnet", piece.String())
+		}
+	}
 	for _, raw := range hosts {
 		h := normalizeHost(raw)
 		if h == "" {
 			continue
 		}
 		if net.ParseIP(h) != nil {
-			add("subnet", h+"/32")
+			addSubnet(h + "/32")
 			continue
 		}
 		if _, _, err := net.ParseCIDR(h); err == nil {
-			add("subnet", h)
+			addSubnet(h)
 			continue
 		}
 		add("domain", h)
 		for _, ip := range resolutions[h] {
-			add("subnet", ip+"/32")
+			addSubnet(ip + "/32")
 		}
 	}
 	return rules
+}
+
+// prefixMinusIPs - покрытие префикса без заданных адресов: рекурсивный
+// сплит пополам, половина без исключённых адресов уходит целиком. Адрес
+// вне префикса не влияет; префикс-адрес из списка даёт пустое покрытие.
+func prefixMinusIPs(p netip.Prefix, ips []netip.Addr) []netip.Prefix {
+	var inside []netip.Addr
+	for _, ip := range ips {
+		if p.Contains(ip) {
+			inside = append(inside, ip)
+		}
+	}
+	if len(inside) == 0 {
+		return []netip.Prefix{p}
+	}
+	if p.IsSingleIP() {
+		return nil
+	}
+	b := [4]byte{}
+	lo := p.Masked().Addr().As4()
+	mid := binary.BigEndian.Uint32(lo[:]) | 1<<(32-p.Bits()-1)
+	binary.BigEndian.PutUint32(b[:], mid)
+	return append(
+		prefixMinusIPs(netip.PrefixFrom(netip.AddrFrom4(lo), p.Bits()+1), inside),
+		prefixMinusIPs(netip.PrefixFrom(netip.AddrFrom4(b), p.Bits()+1), inside)...,
+	)
 }
 
 func (m *Manager) resolve(ctx context.Context, host string) []string {

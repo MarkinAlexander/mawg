@@ -48,6 +48,9 @@ func (f *exclIpt) run(args ...string) (string, error) {
 		}
 		f.chains[chain] = append([]string{strings.Join(spec, " ")}, f.chains[chain]...)
 		return "", nil
+	case "-A":
+		f.chains[chain] = append(f.chains[chain], strings.Join(args[4:], " "))
+		return "", nil
 	case "-D":
 		spec := strings.Join(args[4:], " ")
 		rules := f.chains[chain]

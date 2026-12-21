@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ func TestBuildRules(t *testing.T) {
 		"10.8.0.0/24",
 		"engage.example.com",
 		"162.159.192.6",
-	}, res)
+	}, res, nil)
 	if len(rules) != 4 {
 		t.Fatalf("ожидались 4 уникальных правила, получено %d: %+v", len(rules), rules)
 	}
@@ -51,7 +52,7 @@ func TestBuildRules(t *testing.T) {
 }
 
 func TestBuildRulesEmpty(t *testing.T) {
-	if rules := BuildRules(nil, nil); len(rules) != 0 {
+	if rules := BuildRules(nil, nil, nil); len(rules) != 0 {
 		t.Fatalf("пустой вход дал правила: %+v", rules)
 	}
 }
@@ -125,15 +126,21 @@ func TestCreateRejectsDuplicateCascade(t *testing.T) {
 	if _, err := st.CreatePool("warp", store.PoolSettings{}); err != nil {
 		t.Fatal(err)
 	}
-	conf := "[Interface]\nPrivateKey=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaAAA=\nAddress=10.1.0.2/32\n[Peer]\nPublicKey=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbBBB=\nEndpoint=198.51.100.7:51820\nAllowedIPs=0.0.0.0/0\n"
-	parsed, err := wgconf.IngestFile("a.conf", []byte(conf))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"awgfree", "warp"} {
-		if _, _, err := st.AddConfigs(name, parsed); err != nil {
+	mk := func(file, endpoint string) []wgconf.NamedConfig {
+		conf := "[Interface]\nPrivateKey=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaAAA=\nAddress=10.1.0.2/32\n[Peer]\nPublicKey=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbBBB=\nEndpoint=" + endpoint + "\nAllowedIPs=0.0.0.0/0\n"
+		parsed, err := wgconf.IngestFile(file, []byte(conf))
+		if err != nil {
 			t.Fatal(err)
 		}
+		return parsed
+	}
+	if _, _, err := st.AddConfigs("awgfree", mk("a.conf", "198.51.100.7:51820")); err != nil {
+		t.Fatal(err)
+	}
+	// у warp свой эндпоинт: совпадение с источником - патологический
+	// случай одного сервера на оба туннеля, вычитание такое правило съедает
+	if _, _, err := st.AddConfigs("warp", mk("w.conf", "192.0.2.9:2408")); err != nil {
+		t.Fatal(err)
 	}
 	m := New(st, magitrickle.New(mt.URL))
 
@@ -245,5 +252,73 @@ func TestCreateIfaceAutoResolve(t *testing.T) {
 	}
 	if _, err := m.IfaceEndpoints("pool:warp"); err == nil {
 		t.Fatal("prefill для пула должен отклоняться")
+	}
+}
+
+// Прод 21.12: RETURN-исключения в цепочке группы форк сносит флашем каждые
+// 30с (сверка с моделью желаний). Антицикл переехал в правила группы:
+// эндпоинты туннеля via вычитаются из подсетей - они живут в модели желаний
+// форка и не вызывают сверку. Покрытие проверяем по всем адресам подсети.
+func TestBuildRulesPunchViaHoles(t *testing.T) {
+	rules := BuildRules([]string{"162.159.192.0/24", "198.51.100.7", "engage.cloudflareclient.com"},
+		map[string][]string{"engage.cloudflareclient.com": {"162.159.192.6"}},
+		[]netip.Addr{netip.MustParseAddr("162.159.192.6")})
+	var prefixes []netip.Prefix
+	domain := false
+	for _, r := range rules {
+		switch {
+		case r.Type == "domain" && r.Rule == "engage.cloudflareclient.com":
+			domain = true
+		case r.Type == "subnet":
+			if r.Rule == "162.159.192.6/32" {
+				t.Fatal("резолв домена совпал с via-эндпоинтом: дырка не вырезана")
+			}
+			p, err := netip.ParsePrefix(r.Rule)
+			if err != nil {
+				t.Fatalf("правило %q не парсится: %v", r.Rule, err)
+			}
+			if p.Contains(netip.MustParseAddr("162.159.192.6")) {
+				t.Fatalf("префикс %s накрывает via-эндпоинт", p)
+			}
+			prefixes = append(prefixes, p)
+		}
+	}
+	if !domain {
+		t.Fatal("доменное правило исчезло")
+	}
+	covered, hole := 0, false
+	for i := uint32(0); i < 256; i++ {
+		ip := netip.AddrFrom4([4]byte{162, 159, 192, byte(i)})
+		hit := false
+		for _, p := range prefixes {
+			if p.Contains(ip) {
+				hit = true
+				break
+			}
+		}
+		if ip == netip.MustParseAddr("162.159.192.6") {
+			if hit {
+				t.Fatal("via-эндпоинт накрыт правилом")
+			}
+			hole = true
+			continue
+		}
+		if !hit {
+			t.Fatalf("адрес %s выпал из покрытия каскада", ip)
+		}
+		covered++
+	}
+	if !hole || covered != 255 {
+		t.Fatalf("покрытие %d из 255, дырка %v", covered, hole)
+	}
+	// чужой адрес не тронут
+	found := false
+	for _, r := range rules {
+		if r.Type == "subnet" && r.Rule == "198.51.100.7/32" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("чужой эндпоинт исчез из правил")
 	}
 }
