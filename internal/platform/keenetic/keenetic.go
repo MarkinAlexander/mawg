@@ -980,8 +980,9 @@ func (b *Backend) RestartMagitrickle() error {
 		return nil
 	}
 	// TERM, затем KILL: зависший в отложенном cleanup процесс TERM игнорирует
+	// killall, не pkill: на Entware Кинетика pkill нет (прод 21.12)
 	_, _ = platform.RunBoundedOutput(exec.Command("/bin/sh", "-c",
-		"pkill -TERM -f magitrickled; sleep 3; pkill -KILL -f magitrickled"), 20*time.Second)
+		"killall magitrickled 2>/dev/null; sleep 3; killall -9 magitrickled 2>/dev/null"), 20*time.Second)
 	if b.magitricklePID() != "" {
 		return errors.New("magitrickled пережил KILL")
 	}
