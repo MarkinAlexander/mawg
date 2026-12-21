@@ -495,7 +495,12 @@ func (e *Engine) tgDecide(g *magitrickle.Group, st *tgGroup, c tgCandidateSet, t
 	cur := g.Interface
 	res := e.tgProbe(g, st, cur)
 	e.tgRemember(st, cur, res)
-	alive := st.tgHealthy(res)
+	// v4-провал несовместим с «живым»: v6-цели закрывают юниты и без
+	// того маскируют полностью мёртвый v4 (прод 21.12 вечер: tun9 с 0/22
+	// живого v4 держал telegram, ПК отваливались). Удержание и выбор цели
+	// требуют живого v4; v6-only путь - только когда v4 нет ни у кого
+	// (кейс warp 18.12: лучше v6-телефон, чем ничего)
+	alive := st.tgHealthy(res) && !tgV4Dead(res)
 	deadNow := tgDeadList(res)
 	if alive && st.noteBad {
 		// заметка об отказе живёт до выздоровления: ветка возврата к
@@ -557,17 +562,22 @@ func (e *Engine) tgDecide(g *magitrickle.Group, st *tgGroup, c tgCandidateSet, t
 			continue
 		}
 		if ms.OK && tr.fails < rules.failCycles {
-			if e.tgProbeRemember(g, st, dev) {
+			// доля живого v4, а не «все юниты»: у лучшего доступного
+			// бывает единичный мёртвый юнит (прод: proton 22/23 при
+			// цели-инвалиде tun9 0/22) - требование идеала оставило бы
+			// группу на инвалидe
+			if e.tgProbeRemember(g, st, dev) && tgV4HalfAlive(tgRow(st, dev, st.targets)) {
 				target = dev
 				break
 			}
-			// генерически жив, но DC не довозит: отказ в зачёт гистерезиса,
-			// иначе мёртвый для DC кандидат пробуется каждый тик
+			// генерически жив, но DC не довозит (или v4-провал): отказ
+			// в зачёт гистерезиса, иначе мёртвый кандидат пробуется каждый тик
 			tr.observe(MemberState{Device: dev, OK: false, down: ms.down}, rules)
 		}
 	}
-	if target == "" && !held {
-		// текущий мёртв: первый живой, хоть какой-то туннель (как в наборе)
+	if target == "" && !held && tgV4Dead(res) {
+		// текущий в полном v4-провале: v6-only кандидат лучше ничего
+		// (кейс warp 18.12 - телефон на v6 продолжал работать)
 		for _, ms := range c.states {
 			if ms.Device == cur || !ms.OK {
 				continue
@@ -610,6 +620,48 @@ func (e *Engine) tgDecide(g *magitrickle.Group, st *tgGroup, c tgCandidateSet, t
 		}
 		st.note, st.noteBad = fmt.Sprintf("%s через %s, живого туннеля нет", why, cur), true
 	}
+}
+
+// tgV4HalfAlive - v4-цели живы хотя бы наполовину (v6 не считается:
+// его выживание не означает работу v4-клиентов). Порог качества цели.
+func tgV4HalfAlive(res []MTProtoResult) bool {
+	total, alive := 0, 0
+	for _, r := range res {
+		host, _, err := net.SplitHostPort(r.Addr)
+		if err != nil {
+			continue
+		}
+		a, err := netip.ParseAddr(host)
+		if err != nil || !a.Is4() {
+			continue
+		}
+		total++
+		if r.Verdict == MTProtoAlive {
+			alive++
+		}
+	}
+	return total == 0 || alive*2 >= total
+}
+
+// tgV4Dead - полный v4-провал: v4-цели в результате есть, живых среди
+// них нет. v6-цели не считаются: их выживание не означает работу v4-клиентов.
+func tgV4Dead(res []MTProtoResult) bool {
+	hasV4, aliveV4 := false, false
+	for _, r := range res {
+		host, _, err := net.SplitHostPort(r.Addr)
+		if err != nil {
+			continue
+		}
+		a, err := netip.ParseAddr(host)
+		if err != nil || !a.Is4() {
+			continue
+		}
+		hasV4 = true
+		if r.Verdict == MTProtoAlive {
+			aliveV4 = true
+		}
+	}
+	return hasV4 && !aliveV4
 }
 
 // tgProbeRemember - проба целей группы через туннель с записью в матрицу;

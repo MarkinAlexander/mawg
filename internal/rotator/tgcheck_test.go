@@ -672,3 +672,45 @@ func TestTGClaimFromForeignTunnelIsSwitchNotReturn(t *testing.T) {
 		}
 	}
 }
+
+// Прод 21.12 вечер: чекер перевёл telegram на tun9, где весь v4 мёртв
+// (0/22), а живы только v6-цели - их хватало на «хоть один адрес узла»,
+// и туннель-инвалид стал целью. Для клиентов v4 (ПК) телеграм умер.
+// Кандидат с мёртвым v4 не цель, пока текущий v4 жив.
+func TestTGV4DeadMemberIsNotTarget(t *testing.T) {
+	c := newTGCase(t)
+	// поднимаем ещё один туннель первым в порядке: v4 мёртв, v6 жив
+	c.st.UpdateBundle("tg", store.Bundle{Name: "tg", Members: []string{"backup", "primary"}, Groups: []string{"dc2", "dc4"}})
+	(*c.state)[0].IpOverride = &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{
+		{Sources: []string{"0.0.0.0/0"}, Target: "2001:67c:4e8:f004::a"},
+	}}
+	c.tick(1)
+	v6 := "[2001:67c:4e8:f004::a]:443"
+	// запасной первый в порядке: v4 мёртв целиком, v6 жив
+	c.kill("nwg5|"+dc2Addr, true)
+	c.kill("nwg5|"+dc2b, true)
+	c.kill("nwg5|"+dc4Addr, true)
+	c.kill("nwg5|"+v6, false)
+	pinRoute6(t, func() {})
+	c.tick(4)
+	c.iface("dc2", "nwg7")
+	c.iface("dc4", "nwg7")
+}
+
+// Текущий - v6-only инвалид (весь v4 мёртв): чекер обязан уйти на
+// кандидата с живым v4, даже если у текущего все «юниты» живы через v6.
+func TestTGLeavesV6OnlyCurrentForV4Candidate(t *testing.T) {
+	c := newTGCase(t)
+	(*c.state)[0].IpOverride = &magitrickle.GroupOverride{Enabled: true, Rules: []magitrickle.OverrideRule{
+		{Sources: []string{"149.154.160.0/20"}, Target: "2001:67c:4e8:f004::a"},
+	}}
+	c.tick(1)
+	v6 := "[2001:67c:4e8:f004::a]:443"
+	pinRoute6(t, func() {})
+	// текущий nwg7: v4 мёртв целиком, v6 жив - «юниты» формально живы
+	c.killDC2("nwg7")
+	c.kill("nwg7|"+v6, false)
+	c.tick(4)
+	c.iface("dc2", "nwg5")
+	c.iface("dc4", "nwg7")
+}
