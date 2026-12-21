@@ -139,8 +139,9 @@ func TestProbeLaneHoldsWhileBusy(t *testing.T) {
 	}
 }
 
-// разнос домашки: чётные тики ходят в MT как monitor (без with_rules),
-// нечётные - хуки/политики (with_rules)
+// разнос домашки: нечётные тики ходят в MT за группами (with_rules),
+// чётные - бандлы и внешние пробы, MT не трогают. Монитор из домашки
+// вынесен (прод 21.12): живость демона проверяет свой проход
 func TestHouseworkAlternates(t *testing.T) {
 	var mu sync.Mutex
 	monitorReads, policyReads := 0, 0
@@ -165,17 +166,24 @@ func TestHouseworkAlternates(t *testing.T) {
 	e.mtSyncAt = cl.t // минутную сверку групп внутри monitorMagitrickle выключаем
 
 	e.tickN = 2
-	e.runHousework() // чётный: бандлы (monitor) + внешние
+	e.runHousework() // чётный: бандлы + внешние пробы
 	e.tickN = 3
 	e.runHousework() // нечётный: хуки + политики
 
 	mu.Lock()
+	houseMonitor, housePolicy := monitorReads, policyReads
+	mu.Unlock()
+	if housePolicy == 0 {
+		t.Fatal("нечётный тик не сверил группы (SyncHooks/политики)")
+	}
+	if houseMonitor != 0 {
+		t.Fatalf("чётный тик сходил в MT мониторной пробой: %d", houseMonitor)
+	}
+	e.monitorMagitrickle() // свой проход монитора - без домашки
+	mu.Lock()
 	defer mu.Unlock()
 	if monitorReads == 0 {
-		t.Fatal("чётный тик не сходил в MT (monitorMagitrickle)")
-	}
-	if policyReads == 0 {
-		t.Fatal("нечётный тик не сверил группы (SyncHooks/политики)")
+		t.Fatal("проход монитора не сходил в MT")
 	}
 }
 

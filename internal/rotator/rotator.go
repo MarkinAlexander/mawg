@@ -229,6 +229,7 @@ func (e *Engine) Start(parent context.Context) {
 		go e.sniqW.loop(ctx)
 	}
 	go e.tgLoop(ctx)
+	go e.mtMonitorLoop(ctx)
 }
 
 func (e *Engine) Stop() {

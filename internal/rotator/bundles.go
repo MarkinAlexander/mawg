@@ -182,7 +182,6 @@ func (e *Engine) BundleMemberStates(members []string) map[string]MemberState {
 // периодическом тике (раз в минуту): ручной запуск после правки набора не
 // должен засчитываться туннелю как лишняя проверка.
 func (e *Engine) checkBundles(tick bool) {
-	e.monitorMagitrickle()
 	bundles := e.store.Bundles()
 	managed := e.tgManagedGroups()
 	plainOf := func(b store.Bundle) []string {

@@ -3,23 +3,19 @@ package rotator
 import (
 	"context"
 	"fmt"
-	"net"
-	"net/netip"
-	"strconv"
-	"strings"
 	"time"
 
 	"mawg/internal/magitrickle"
-	"mawg/internal/platform"
 	"mawg/internal/store"
 )
 
 // runHousework - 30-с домашка, разнесённая по чередующимся тикам, чтобы
 // её залпы не складывались в один всплеск CPU: чётные тики - бандлы
-// (monitorMagitrickle внутри) и фоновые пробы внешних интерфейсов,
-// нечётные - сверка OUTPUT-хуков каскадов и политики групп. Каждый шаг
-// выполняется раз в минуту вместо 30с - осознанный размен по слову
-// владельца «пробы по очереди либо с интервалом».
+// и фоновые пробы внешних интерфейсов, нечётные - сверка OUTPUT-хуков
+// каскадов и политики групп. Каждый шаг выполняется раз в минуту вместо
+// 30с - осознанный размен по слову владельца «пробы по очереди либо
+// с интервалом». Монитор MagiTrickle сюда не входит: он в своей горутине
+// (mtmonitor.go), заморозка домашки не должна глушить спасателя.
 func (e *Engine) runHousework() {
 	if houseworkBundles(e.tickN) {
 		e.checkBundles(true)
@@ -49,163 +45,6 @@ func (e *Engine) syncCascadeHooks() {
 	if e.casc != nil {
 		e.casc.SyncHooks()
 	}
-}
-
-// magitrickle падает сам по себе; раз в тик проверяем живость и поднимаем,
-// если работал и умер. Заодно подтягиваем в тень правки из его UI, если
-// список не усечён.
-func (e *Engine) monitorMagitrickle() {
-	if e.mt == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if !e.mt.Available(ctx) {
-		e.mtStateMu.Lock()
-		wasAlive := e.mtEverAlive
-		e.mtStateMu.Unlock()
-		if wasAlive {
-			e.store.LogEvent("magitrickle", "monitor", "magitrickle не отвечает")
-			e.healMagitrickle("monitor", time.Minute)
-		}
-		return
-	}
-	e.mtStateMu.Lock()
-	first := !e.mtEverAlive
-	e.mtEverAlive = true
-	due := e.now().Sub(e.mtSyncAt) >= time.Minute
-	if due {
-		e.mtSyncAt = e.now()
-	}
-	e.mtStateMu.Unlock()
-	if first {
-		return
-	}
-	if due {
-		// Правила в ядре: Кинетик перезагружает файрвол при применении
-		// конфига пула и сносит все цепочки MT. MT их восстанавливает сам, но
-		// транзакт может падать (прыжок на несуществующую цепочку,
-		// iptables-restore v1.4.21) - тогда API и DNS-прокси живы, а весь
-		// трафик групп идёт напрямую. Прод 21.12: группы молча шли мимо
-		// туннелей, пока владелец не заметил руками
-		if reason, bad := e.mtRulesInKernel(ctx); bad {
-			e.store.LogEvent("magitrickle", "monitor", reason+" - перезапускаю демона")
-			e.healMagitrickle("monitor", time.Minute)
-			return
-		}
-		// LAN-путь DNS: безобидное имя должно резолвиться так, как это делает
-		// клиент локалки. DNS-проба ниже спрашивает сам прокси MT (3553) и не
-		// видит, если перенаправление 53 -> 3553 отвалилось вместе с правилами
-		if reason, bad := e.lanDNSResolves(); bad {
-			e.store.LogEvent("magitrickle", "monitor", reason+" - перезапускаю демона")
-			e.healMagitrickle("monitor", time.Minute)
-			return
-		}
-		// DNS-проба через MT: клин save-пути MT (прод-Кинетик 18-19.12)
-		// убивал DNS-листенеры 3553 при живом API - LAN DNS стоял, а mawg
-		// считал MT здоровым (API-пинг проходил) и не рестартил. Теперь
-		// мёртвый DNS = нездоровый MT (heal ниже).
-		if !e.mtDNSAlive() {
-			e.store.LogEvent("magitrickle", "monitor", "DNS-проба через MT не ответила - DNS-листенеры мертвы при живом API, перезапускаю демона")
-			e.healMagitrickle("monitor", time.Minute)
-			return
-		}
-		// усечение рантайма MT при живом API (сорванный массовый PUT):
-		// панели/каскады видят «групп нет», дисковый конфиг цел. Признак
-		// «группы точно были» берем из персистентного: наши каскады в
-		// сторе или непустой shadow - процесс-локального флага мало
-		// (усечение могло случиться до старта mawg). Пустым чтением
-		// shadow не затираем.
-		groups, err := e.mt.GroupsWithRules(ctx)
-		if err != nil {
-			return
-		}
-		if len(groups) == 0 {
-			if len(e.store.Cascades()) > 0 {
-				e.store.LogEvent("magitrickle", "monitor", "рантайм magitrickle усечён (группы пропали при живом API, каскады есть) - перезапускаю демона, конфиг на диске цел")
-				e.healMagitrickle("monitor", time.Minute)
-			}
-			return
-		}
-		e.mt.RefreshShadow(ctx)
-	}
-}
-
-// mtRulesInKernel - у включённых групп MT есть цепочки в mangle. Пустой
-// mangle при включённых группах - весь трафик идёт мимо туннелей. Возвращает
-// причину, если что-то не так. Ошибка чтения - не вывод: платформа без shell
-// или iptables недоступен на мгновение не должны вызывать рестарт.
-func (e *Engine) mtRulesInKernel(ctx context.Context) (reason string, bad bool) {
-	runner, has := e.backend.(platform.ShellRunner)
-	if !has {
-		return "", false
-	}
-	groups, err := e.mt.Groups(ctx)
-	if err != nil {
-		return "", false
-	}
-	enabled := 0
-	for _, g := range groups {
-		if g.Enable {
-			enabled++
-		}
-	}
-	if enabled == 0 {
-		return "", false
-	}
-	out, err := runner.RunShell("iptables -t mangle -S 2>/dev/null | grep -c '^-N MT_'", 10*time.Second)
-	if err != nil {
-		return "", false
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(out))
-	if err != nil {
-		return "", false
-	}
-	// служебные цепочки (MT_OUTPUT) тоже попадают в счёт: вердикт только по
-	// «цепочек меньше, чем включённых групп»
-	if n >= enabled {
-		return "", false
-	}
-	return fmt.Sprintf("правил MagiTrickle в ядре нет: цепочек %d при включённых группах %d (файрвол роутера перезагрузился, демону не удалось их восстановить)", n, enabled), true
-}
-
-// lanDNSResolves - безобидное имя резолвится на самом роутере, как его
-// резолвит клиент локалки. Ловит отвалившееся перенаправление 53 -> 3553 и
-// мёртвый DNS-путь целиком, когда сам прокси MT на 3553 ещё отвечает.
-func (e *Engine) lanDNSResolves() (reason string, bad bool) {
-	addrs, err := lanDNSLookup(lanDNSProbeHost)
-	if err != nil || len(addrs) == 0 {
-		return fmt.Sprintf("%s не резолвится на роутере (%v): DNS локалки не работает", lanDNSProbeHost, err), true
-	}
-	return "", false
-}
-
-// lanDNSProbeHost - безобидное имя для DNS-пробы LAN-пути.
-const lanDNSProbeHost = "ya.ru"
-
-// lanDNSLookup - резолвер LAN-пробы; тесты подменяют, чтобы не зависеть
-// от сети машины разработчика.
-var lanDNSLookup = net.LookupIP
-
-// mtDNSAlive - DNS-проба UDP-запросом к DNS-прокси MT (127.0.0.1:3553).
-// Ответ любой длины = прокси жив; таймаут/ошибка = листенер мёртв.
-func (e *Engine) mtDNSAlive() bool {
-	q := []byte{
-		0x1a, 0x2b, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		0x01, 'a', 0x00, 0x00, 0x01, 0x00, 0x01,
-	}
-	c, err := net.DialTimeout("udp", "127.0.0.1:3553", time.Second)
-	if err != nil {
-		return false
-	}
-	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
-	if _, err := c.Write(q); err != nil {
-		return false
-	}
-	buf := make([]byte, 512)
-	n, err := c.Read(buf)
-	return err == nil && n >= 12
 }
 
 func (e *Engine) suspendGroups(p store.Pool) {
@@ -347,92 +186,6 @@ func (e *Engine) rebindGroups(p store.Pool, targetDevice string) {
 // на несуществующий исходный интерфейс, прежде чем сбросится.
 const degStaleCycles = 3
 
-// bindingAutopilot - автопилот привязки (слово владельца 19.12.2026:
-// порядок набора важнее v6, mawg не держит группу за v6-интерфейс).
-// Привязка с v6-целями: текущий интерфейс доказанно без рабочего v6 -
-// привязка приостанавливается (перехват снят, трафик к целям идёт
-// обычным маршрутом туннеля); v6 вернулся - привязка возобновляется
-// сама. Пользовательские выключения (MT enabled=false без нашего флага)
-// автопилотом не трогаются. noData - решений нет.
-func (e *Engine) bindingAutopilot(groups []magitrickle.Group) {
-	suspended := e.store.BindingSuspended()
-	for i := range groups {
-		g := &groups[i]
-		ov := g.IpOverride
-		if ov == nil {
-			continue
-		}
-		if !e.store.GroupPolicy(g.ID).Default() && !e.bundleGroupIDs()[g.ID] {
-			// группа под политикой вне набора (onDead=iface): v6-смерть
-			// целей ведёт v6Failover - увод на запасной с рабочим v6
-			// (17.12); подвесить привязку здесь значило бы спрятать сигнал
-			// от политики. Наборные группы - наоборот: движение владеет
-			// набор (порядок - закон), а привязкой управляет автопилот
-			continue
-		}
-		was := suspended[g.ID]
-		if !ov.Enabled {
-			// выключена в MT: под нашим флагом - автоприостановка; v6
-			// вернулся на интерфейсе (проба интерфейса, независимо от
-			// привязки) - возобновляем. Без флага - выключено
-			// пользователем, не трогаем
-			if was && e.bindingResumeReady(g.Interface) {
-				if err := e.setBindingEnabled(g, true); err == nil {
-					e.store.MutateBindingSuspended(g.ID, false)
-					e.store.LogEvent("policy", "binding", "группа "+g.Name+" ("+g.ID+"): появился IPv6 на "+g.Interface+", привязка возобновлена")
-				}
-			}
-			continue
-		}
-		if len(ipv6OverrideTargets(*g)) == 0 {
-			continue
-		}
-		switch e.v6FitOf(g.Interface, *g) {
-		case v6Broken:
-			if err := e.setBindingEnabled(g, false); err == nil {
-				e.store.MutateBindingSuspended(g.ID, true)
-				e.store.LogEvent("policy", "binding", "группа "+g.Name+" ("+g.ID+"): интерфейс "+g.Interface+" без рабочего IPv6, привязка приостановлена - вернётся автоматически")
-			}
-		case v6Ready:
-			if was {
-				if err := e.setBindingEnabled(g, true); err == nil {
-					e.store.MutateBindingSuspended(g.ID, false)
-					e.store.LogEvent("policy", "binding", "группа "+g.Name+" ("+g.ID+"): IPv6 на "+g.Interface+" вернулся, привязка возобновлена")
-				}
-			}
-		}
-	}
-}
-
-// setBindingEnabled - переключатель исполняемого состояния привязки в MT
-// (правила не трогаются, только Enabled).
-func (e *Engine) setBindingEnabled(g *magitrickle.Group, enabled bool) error {
-	return e.applyGroupChanges("binding:"+g.ID, func(groups []magitrickle.Group) bool {
-		for i := range groups {
-			if groups[i].ID != g.ID || groups[i].IpOverride == nil {
-				continue
-			}
-			ov := *groups[i].IpOverride
-			if ov.Enabled == enabled {
-				return false
-			}
-			ov.Enabled = enabled
-			groups[i].IpOverride = &ov
-			return true
-		}
-		return false
-	})
-}
-
-// bindingResumeReady - текущий интерфейс снова имеет рабочий IPv6.
-// Критерий - проба интерфейса по его цели (autoProbeV6 для туннелей без
-// явной), НЕ привязка: с приостановленной привязкой у группы нет
-// v6-целей в статусе, и цель-критерий зациклил бы автопилот
-// (suspend -> цели исчезли -> «здоров» -> resume -> ...).
-func (e *Engine) bindingResumeReady(device string) bool {
-	return e.ipv6ProbeStatus(device, e.ipv6ProbeForDevice(device)) == IPv6StatusOK
-}
-
 // clearStaleDegraded - флаг degraded с исчезнувшим исходным интерфейсом
 // (пул удалён, туннель чужого софта пропал) навсегда блокирует политику
 // группы: restore-ветка ждёт оживления исходника, failover-ветка
@@ -548,74 +301,6 @@ func (e *Engine) restoreReboundGroups(p store.Pool) bool {
 
 // checkGroupPolicies: политики групп на внешних интерфейсах и страховка
 // для групп пулов (ручной down, отложенный при мёртвом WAN откат), плюс
-// периодическая пере-резолюция доменов каскадов.
-func ipv6OverrideTargets(group magitrickle.Group) []string {
-	if group.IpOverride == nil || !group.IpOverride.Enabled {
-		return nil
-	}
-	var targets []string
-	for _, rule := range group.IpOverride.Rules {
-		if rule.On != nil && !*rule.On {
-			continue
-		}
-		if addr, err := netip.ParseAddr(rule.Target); err == nil && addr.Is6() {
-			targets = append(targets, rule.Target)
-		}
-	}
-	return targets
-}
-
-func (e *Engine) ipv6GroupStatus(device string, group magitrickle.Group) string {
-	targets := ipv6OverrideTargets(group)
-	if len(targets) == 0 {
-		return IPv6StatusOK
-	}
-	routes, ok := e.ipv6RouteSnapshot()
-	if !ok {
-		return IPv6StatusUnknown
-	}
-	if !platform.HasIPv6Route(routes, device) {
-		return IPv6StatusNotConfigured
-	}
-	for _, target := range targets {
-		if !platform.HasIPv6RouteTo(routes, device, target) {
-			return IPv6StatusNoRoute
-		}
-	}
-	probe := e.ipv6ProbeForDevice(device)
-	return e.ipv6ProbeStatus(device, probe)
-}
-
-func (e *Engine) ipv6ProbeForDevice(device string) *store.ProbeConfig {
-	for _, pool := range e.store.Pools() {
-		if pool.DeviceName() == device {
-			return pool.Settings.ProbeV6
-		}
-	}
-	return e.store.IfaceProbeV6(device)
-}
-
-func (e *Engine) groupInterfaceHealth(group magitrickle.Group, device string, health map[string]bool) (bool, bool) {
-	base, known := health[device]
-	if !known || !base || len(ipv6OverrideTargets(group)) == 0 {
-		return base, known
-	}
-	switch e.ipv6GroupStatus(device, group) {
-	case IPv6StatusOK:
-		return true, true
-	case IPv6StatusNotConfigured, IPv6StatusNoRoute, IPv6StatusUnreachable:
-		return false, true
-	default:
-		return false, false
-	}
-}
-
-func (e *Engine) IPv6GroupStatus(group magitrickle.Group) string {
-	if len(ipv6OverrideTargets(group)) == 0 {
-		return e.ipv6ProbeStatus(group.Interface, e.ipv6ProbeForDevice(group.Interface))
-	}
-	return e.ipv6GroupStatus(group.Interface, group)
-}
 
 func (e *Engine) checkGroupPolicies() {
 	if e.mt == nil {
