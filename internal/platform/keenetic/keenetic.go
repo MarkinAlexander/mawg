@@ -966,19 +966,60 @@ func (b *Backend) IfaceHandshake(device string) int {
 // Выбор только по -x ломался, когда скрипт «разряжен» (S98mtc -rw), но
 // существует, а живой вариант - другой (слово владельца 03.11 - кнопка
 // «перезапустить MT»).
+// RestartMagitrickle - рестарт демона. Init-скрипт на Кинетике не всегда
+// останавливает зависший процесс (shutdown-петля Disable под nfMu, док 127;
+// прод 21.12: restart вернул «failed, already running», процесс пережил
+// TERM, правила в ядре не восстановились). Поэтому после рестарта сверяем
+// pid: не сменился - останавливаем жёстко и стартуем заново.
 func (b *Backend) RestartMagitrickle() error {
-	cmd := exec.Command("/bin/sh", "-c", `
-if ps w | grep -v grep | grep -q 'magitrickled-c'; then
-  /opt/etc/init.d/S98mtc restart
-elif ps w | grep -v grep | grep -qE 'magitrickled( |$)'; then
-  /opt/etc/init.d/S99magitrickle restart
-elif [ -x /opt/etc/init.d/S98mtc ]; then
-  /opt/etc/init.d/S98mtc restart
-else
-  /opt/etc/init.d/S99magitrickle restart
-fi`)
-	_, err := platform.RunBoundedCombined(cmd, 60*time.Second)
+	old := b.magitricklePID()
+	if _, err := platform.RunBoundedCombined(mtServiceCmd("/opt/etc/init.d", "restart"), 60*time.Second); err != nil {
+		return err
+	}
+	if old == "" || b.magitricklePID() != old {
+		return nil
+	}
+	// TERM, затем KILL: зависший в отложенном cleanup процесс TERM игнорирует
+	_, _ = platform.RunBoundedOutput(exec.Command("/bin/sh", "-c",
+		"pkill -TERM -f magitrickled; sleep 3; pkill -KILL -f magitrickled"), 20*time.Second)
+	if b.magitricklePID() != "" {
+		return errors.New("magitrickled пережил KILL")
+	}
+	_, err := platform.RunBoundedCombined(mtServiceCmd("/opt/etc/init.d", "start"), 60*time.Second)
 	return err
+}
+
+// mtServiceCmd - действие init-скрипта того демона, что стоит в системе
+// (S98mtc - форк mawg, S99magitrickle - оригинал).
+func mtServiceCmd(initDir, action string) *exec.Cmd {
+	const script = `
+if ps w | grep -v grep | grep -q 'magitrickled-c'; then
+  INITDIR/S98mtc ACTION
+elif ps w | grep -v grep | grep -qE 'magitrickled( |$)'; then
+  INITDIR/S99magitrickle ACTION
+elif [ -x INITDIR/S98mtc ]; then
+  INITDIR/S98mtc ACTION
+else
+  INITDIR/S99magitrickle ACTION
+fi`
+	return exec.Command("/bin/sh", "-c", strings.NewReplacer("INITDIR", initDir, "ACTION", action).Replace(script))
+}
+
+// magitricklePID - pid демона, пусто если не запущен. Форма ps на
+// Кинетике: «PID USER VM STAT COMMAND»; ищем строку, где команда и есть
+// демон (не init-скрипт и не grep).
+func (b *Backend) magitricklePID() string {
+	out, err := platform.RunBoundedOutput(exec.Command("/bin/sh", "-c",
+		"ps w | grep -v grep | grep -E 'magitrickled( |$)'"), 10*time.Second)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(out, string(rune(10))) {
+		if fields := strings.Fields(line); len(fields) >= 5 && strings.HasPrefix(fields[4], "magitrickled") {
+			return fields[0]
+		}
+	}
+	return ""
 }
 
 func (b *Backend) MTConfigPath() string { return "/opt/var/lib/magitrickle/config.yaml" }
