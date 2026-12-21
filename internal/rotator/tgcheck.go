@@ -411,25 +411,20 @@ func (e *Engine) checkTelegram(bundles []store.Bundle, slots []platform.SlotInfo
 		e.tgApply(moves)
 		e.actMu.Unlock()
 	}
-	e.tgMu.Lock()
-	e.tgManaged = managed
-	e.tgMu.Unlock()
+	e.tgManaged.Store(&managed)
 	return managed
 }
 
 // tgManagedGroups - группы под чекером для прохода наборов (без проб):
-// результат последнего прохода чекера. Он ходит в своей горутине и
-// хранит его здесь; повторное чтение MT в проходе наборов при лежащем MT
-// стоило бы таймаут на каждом тике.
+// результат последнего прохода чекера. Читается без tgMu: проход чекера
+// держит замок весь марафон проб (минутами), а наборам достаточно кэша.
+// Карта под указателем иммутабельна - чекер строит новую на каждый проход.
 func (e *Engine) tgManagedGroups() map[string]bool {
 	e.tgWaitFirst()
-	e.tgMu.Lock()
-	defer e.tgMu.Unlock()
-	out := make(map[string]bool, len(e.tgManaged))
-	for id := range e.tgManaged {
-		out[id] = true
+	if p := e.tgManaged.Load(); p != nil {
+		return *p
 	}
-	return out
+	return nil
 }
 
 // tgWaitFirst - пропустить окно старта: один раз за жизнь движка дождаться

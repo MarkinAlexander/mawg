@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"mawg/internal/cascade"
@@ -68,13 +69,16 @@ type Engine struct {
 	ipv6RoutesAt time.Time
 	ipv6RoutesOK bool
 
-	casc      *cascade.Manager
-	sniqW     *sniqWorker
-	tgMu      sync.Mutex
-	tg        map[string]*tgGroup // telegram-чекер: id группы -> состояние
-	tgTick    int                 // тики чекера (своя горутина)
-	tgManaged map[string]bool     // группы последнего прохода чекера
-	tgKick    chan struct{}       // ручной запуск прохода чекера
+	casc   *cascade.Manager
+	sniqW  *sniqWorker
+	tgMu   sync.Mutex
+	tg     map[string]*tgGroup // telegram-чекер: id группы -> состояние
+	tgTick int                 // тики чекера (своя горутина)
+	// tgManaged - группы последнего прохода чекера. Атомарный указатель:
+	// марафон проб держит tgMu минутами (прод 21.12 - домашка стояла в
+	// очереди 5 минут), кэш читается без замка
+	tgManaged atomic.Pointer[map[string]bool]
+	tgKick    chan struct{} // ручной запуск прохода чекера
 	// закрывается, когда первый проход чекера записал свои группы:
 	// проход наборов ждёт его перед первым своим тиком (один раз)
 	tgFirst     chan struct{}

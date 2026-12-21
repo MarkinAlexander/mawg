@@ -408,3 +408,29 @@ func TestBundleOrderWinsOverV6Readiness(t *testing.T) {
 		t.Fatalf("первый здоровый по порядку должен выиграть независимо от v6: %q", sel)
 	}
 }
+
+// Прод 21.12, 13:20: марафон проб чекера (23 цели x 4с x кандидаты, v6 по
+// 5с) держал tgMu минутами, и чётный тик домашки стоял в tgManagedGroups
+// всю дорогу - журнал пустел на пять минут, ротации и политики замирали.
+// Кэш последнего прохода чекера не стоит блокировки движка: чтение обязано
+// обходиться без ожидания замка.
+func TestCheckBundlesDoesNotWaitTgMu(t *testing.T) {
+	st, fb, cl := setup(t, store.FallbackDirect)
+	e := newEngine(st.Store, fb, cl, "")
+	oldWait := tgStartupWait
+	tgStartupWait = 0
+	t.Cleanup(func() { tgStartupWait = oldWait })
+
+	e.tgMu.Lock()
+	t.Cleanup(e.tgMu.Unlock)
+	done := make(chan struct{})
+	go func() {
+		e.checkBundles(true)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("checkBundles стоит за tgMu марафона чекера - движок заморожен")
+	}
+}
