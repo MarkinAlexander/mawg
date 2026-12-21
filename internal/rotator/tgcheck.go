@@ -22,34 +22,43 @@ import (
 // их порядке; группа получает туннель первым участником, который довозит все
 // её адреса DC. Цели группы - адреса DC внутри её subnet-правил: телефон со
 // своим DoH в DNS-путь MT не попадает, работают только статические подсети.
-
-// tgMatrixEvery - сколько живых проверок подряд держится текущий туннель,
-// прежде чем проверять возврат на приоритетного участника.
-const tgMatrixEvery = 5
+//
+// Вариант А (слово владельца 21.12): участника мёртвым признаёт пул
+// (memberState: фоллбэк, выключен, не подтверждён), проба Telegram добавляет
+// единственный случай смерти - генерически жив, но DC не довозит. Гистерезис
+// общий с обычным набором (bundleTrust, failCycles/restoreCycles), своего
+// счётчика смерти у чекера нет.
 
 type tgGroup struct {
-	targets    []string          // адреса DC группы (с портом)
-	v6         map[string]string // адрес DC -> v6-цель привязки
-	targetsAt  time.Time
-	fails, oks int                                 // гистерезис текущей пары
-	restoreOks map[string]int                      // туннель -> полоса живых проб для возврата
-	matrix     map[string]map[string]MTProtoResult // туннель -> адрес -> вердикт
-	note       string                              // причина последнего решения
-	noteBad    bool                                // note - отказ текущего туннеля: снять при выздоровлении
-	stuck      bool                                // событие «никто не довозит» уже написано
-	order      []string                            // порядок кандидатов прошлого прохода
-	// orderChanged - порядок кандидатов изменился с прошлого прохода:
-	// возврат к приоритетному - по одной живой пробе, без полосы
-	orderChanged bool
+	targets []string          // адреса DC группы (с портом)
+	v6      map[string]string // адрес DC -> v6-цель привязки
+	// trust - гистерезис участника, тот же механизм, что у обычного набора
+	// (bundleTrust.observe); ключ - туннель
+	trust   map[string]*bundleTrust
+	matrix  map[string]map[string]MTProtoResult // туннель -> адрес -> вердикт
+	note    string                              // причина последнего решения
+	noteBad bool                                // note - отказ текущего туннеля: снять при выздоровлении
+	stuck   bool                                // событие «никто не довозит» уже написано
+	order   []string                            // порядок кандидатов прошлого прохода
 }
 
 func (e *Engine) tgGroupOfLocked(id string) *tgGroup {
 	st := e.tg[id]
 	if st == nil {
-		st = &tgGroup{matrix: map[string]map[string]MTProtoResult{}, restoreOks: map[string]int{}}
+		st = &tgGroup{matrix: map[string]map[string]MTProtoResult{}, trust: map[string]*bundleTrust{}}
 		e.tg[id] = st
 	}
 	return st
+}
+
+// trustOfLocked - гистерезис туннеля группы; под tgMu.
+func (st *tgGroup) trustOfLocked(device string) *bundleTrust {
+	tr := st.trust[device]
+	if tr == nil {
+		tr = &bundleTrust{}
+		st.trust[device] = tr
+	}
+	return tr
 }
 
 // TGTargetsOf - адреса DC группы (с портом): проверка режима набора в API.
@@ -138,9 +147,31 @@ func uniqStrings(in []string) []string {
 	return out
 }
 
-// tgMemberDevice - туннель участника набора.
-func (e *Engine) tgMemberDevice(m string, slots []platform.SlotInfo) string {
-	return e.memberState(m, slots, e.deviceProbe).Device
+// tgCandidates - откуда группа берёт запасные туннели: набор, где она
+// состоит (участники по порядку), иначе запасной интерфейс её политики.
+// Пусто - переключать некуда, чекер только следит и пишет в журнал.
+// Состояние участника - целиком memberState: мёртвым его признаёт пул.
+func (e *Engine) tgCandidates(g magitrickle.Group, bundles []store.Bundle, slots []platform.SlotInfo) (members []string, states []MemberState, names map[string]string) {
+	names = map[string]string{}
+	for _, b := range bundles {
+		for _, id := range b.Groups {
+			if id != g.ID {
+				continue
+			}
+			for _, m := range b.Members {
+				ms := e.memberState(m, slots, e.deviceProbe)
+				members = append(members, m)
+				states = append(states, ms)
+				names[ms.Device] = m
+			}
+			return
+		}
+	}
+	if p := e.store.GroupPolicy(g.ID); p.OnDead == store.PolicyIface && p.Iface != "" {
+		ms := e.memberState(p.Iface, slots, e.deviceProbe)
+		return []string{p.Iface}, []MemberState{ms}, map[string]string{ms.Device: p.Iface}
+	}
+	return nil, nil, names
 }
 
 // tgProbe - проба целей группы через один туннель: сначала v4; где v4 мёртв
@@ -286,34 +317,6 @@ func (e *Engine) tgRemember(st *tgGroup, device string, res []MTProtoResult) {
 	st.matrix[device] = row
 }
 
-// tgCandidates - откуда группа берёт запасные туннели: набор, где она
-// состоит (участники по порядку), иначе запасной интерфейс её политики.
-// Пусто - переключать некуда, чекер только следит и пишет в журнал.
-func (e *Engine) tgCandidates(g magitrickle.Group, bundles []store.Bundle, slots []platform.SlotInfo) (members, devices []string, usable []bool, names map[string]string) {
-	names = map[string]string{}
-	for _, b := range bundles {
-		for _, id := range b.Groups {
-			if id != g.ID {
-				continue
-			}
-			for _, m := range b.Members {
-				d := e.tgMemberDevice(m, slots)
-				members = append(members, m)
-				devices = append(devices, d)
-				usable = append(usable, !e.memberState(m, slots, e.deviceProbe).down)
-				names[d] = m
-			}
-			return
-		}
-	}
-	if p := e.store.GroupPolicy(g.ID); p.OnDead == store.PolicyIface && p.Iface != "" {
-		d := e.tgMemberDevice(p.Iface, slots)
-		up := !e.memberState(p.Iface, slots, e.deviceProbe).down
-		return []string{p.Iface}, []string{d}, []bool{up}, map[string]string{d: p.Iface}
-	}
-	return nil, nil, nil, names
-}
-
 // checkTelegram - проход по группам с адресами DC Telegram: каждая сама
 // выбирает туннель среди своих кандидатов. Возвращает id управляемых групп
 // (общий набор их не трогает - у них свой выбор); переводы применяет сам
@@ -360,16 +363,34 @@ func (e *Engine) checkTelegram(bundles []store.Bundle, slots []platform.SlotInfo
 		if first := e.tgBundleOf(g.ID, bundles); first != "" && firstDev[first] == "" {
 			firstDev[first] = g.Interface
 		}
-		members, devices, usable, names := e.tgCandidates(*g, bundles, slots)
+		members, states, names := e.tgCandidates(*g, bundles, slots)
+		devices := make([]string, len(states))
+		for i, ms := range states {
+			devices[i] = ms.Device
+		}
 		if tgOrderChanged(st, devices) {
 			// пользователь правил порядок (состав, позиции) - это прямое
-			// указание, ждать полосу живых проб нечего: первый кандидат
-			// выше текущего, который ответит, сразу забирает группу
+			// указание, ждать полосу живых проб нечего: прошлые отказы
+			// участников новому порядку не мешают, первый кандидат выше
+			// текущего, который ответит, сразу забирает группу
 			// (прод 20.12: tun3 подняли выше tun9, группа осталась на tun9)
-			st.orderChanged = true
+			for _, tr := range st.trust {
+				tr.fails = 0
+			}
 		}
-		c := tgCandidateSet{members, devices, usable, names}
-		e.tgDecide(g, st, c, tick, moves)
+		e.tgDecide(g, st, tgCandidateSet{members, states, names}, tick, moves)
+		if tick {
+			// туннель ушёл из кандидатов - его гистерезис группе не нужен
+			live := map[string]bool{}
+			for _, d := range devices {
+				live[d] = true
+			}
+			for d := range st.trust {
+				if !live[d] {
+					delete(st.trust, d)
+				}
+			}
+		}
 	}
 	if tick {
 		// выключенные пользователем группы больше не ведём: состояние
@@ -461,125 +482,147 @@ func (e *Engine) tgBundleOf(id string, bundles []store.Bundle) string {
 	return ""
 }
 
-// tgCandidateSet - кандидаты группы: участники цепочки и их туннели.
+// tgCandidateSet - кандидаты группы: участники цепочки и их состояние.
 type tgCandidateSet struct {
-	members, devices []string
-	usable           []bool
-	names            map[string]string // туннель -> имя участника
+	members []string
+	states  []MemberState
+	names   map[string]string // туннель -> имя участника
 }
 
-// tgDecide - вердикт текущей пары и решение: уйти после failCycles отказов на
-// первого кандидата, который довозит все узлы группы; вернуться к
-// приоритетному после restoreCycles живых проб.
+// tgDecide - вердикт текущей пары и решение. Мёртвым участника признаёт
+// пул (memberState: фоллбэк, выключен, не подтверждён), проба Telegram
+// добавляет единственный случай смерти - генерически жив, но DC не довозит
+// (18.12, tun9). Выбор как в обычном наборе: первый доверенный по порядку,
+// доказавший DC пробой, забирает группу; текущий держится, пока не набрал
+// порог отказов. Текущий туннель вне кандидатов - не возврат (возвращать
+// некуда), а обычный перевод к первому доверенному.
 func (e *Engine) tgDecide(g *magitrickle.Group, st *tgGroup, c tgCandidateSet, tick bool, moves map[string]string) {
-	// флаг правки порядка живёт один проход: приоритетный ответил - группа
-	// уехала сразу; нет (мертва, не ответил) - дальше обычный гистерезис,
-	// иначе одна проба перебрасывала бы группу всегда
-	defer func() { st.orderChanged = false }()
 	cur := g.Interface
 	res := e.tgProbe(g, st, cur)
 	e.tgRemember(st, cur, res)
 	alive := st.tgHealthy(res)
+	deadNow := tgDeadList(res)
 	if alive && st.noteBad {
 		// заметка об отказе живёт до выздоровления: ветка возврата к
 		// приоритетному её не трогала, и в панели «отвечает» стояло рядом
 		// со списком таймаутов прошлого тика (прод 20.12)
 		st.noteBad, st.note = false, ""
 	}
+	rules := e.healthRules()
+	// наблюдения гистерезиса: пул - для каждого участника, вердикт DC -
+	// только текущему, его проба свежая. У остальных DC проверяется пробой
+	// в момент выбора цели, вслепую отказы не копятся. Дубликаты туннеля
+	// (пул и слот на одном устройстве) наблюдением не удваиваются
 	if tick {
-		if alive {
-			st.fails, st.oks = 0, st.oks+1
-		} else {
-			st.fails, st.oks = st.fails+1, 0
+		seen := map[string]bool{}
+		for _, ms := range c.states {
+			if seen[ms.Device] {
+				continue
+			}
+			seen[ms.Device] = true
+			ok := ms.OK
+			if ms.Device == cur {
+				ok = ms.OK && alive
+			}
+			st.trustOfLocked(ms.Device).observe(MemberState{
+				Device: ms.Device, OK: ok, Note: ms.Note, Pending: ms.Pending,
+				down: ms.down, handshake: ms.handshake, hsAt: ms.hsAt,
+			}, rules)
 		}
 	}
 	key := "tg:" + g.Name
-	if len(c.devices) == 0 {
+	if len(c.members) == 0 {
 		// цепочки нет: только сигнал
 		if !alive && !st.stuck {
 			st.stuck = true
-			st.note, st.noteBad = fmt.Sprintf("%s не отвечает через %s, запасного туннеля нет", tgDeadList(res), cur), true
+			st.note, st.noteBad = fmt.Sprintf("%s не отвечает через %s, запасного туннеля нет", deadNow, cur), true
 			e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s не отвечает через %s - запасного туннеля нет (набор или политика группы), проверьте маршрут",
-				g.Name, tgDeadList(res), cur))
+				g.Name, deadNow, cur))
 		} else if alive {
 			st.stuck, st.note, st.noteBad = false, "", false
 		}
 		return
 	}
-	curIdx := -1
-	for i, d := range c.devices {
-		if d == cur {
-			curIdx = i
-			break
+	if !tick {
+		return // ручной запуск: решений нет, только оценка текущего
+	}
+	target, held := "", false
+	for _, ms := range c.states {
+		dev := ms.Device
+		tr := st.trustOfLocked(dev)
+		if dev == cur {
+			if ms.OK && alive && tr.fails < rules.failCycles {
+				target = cur // текущий и есть первый доверенный по порядку
+				break
+			}
+			held = !ms.down && ((ms.OK && alive) || tr.fails < rules.failCycles)
+			if held {
+				break
+			}
+			continue
+		}
+		if ms.OK && tr.fails < rules.failCycles {
+			if e.tgProbeRemember(g, st, dev) {
+				target = dev
+				break
+			}
+			// генерически жив, но DC не довозит: отказ в зачёт гистерезиса,
+			// иначе мёртвый для DC кандидат пробуется каждый тик
+			tr.observe(MemberState{Device: dev, OK: false, down: ms.down}, rules)
 		}
 	}
-	rules := e.healthRules()
-	switch {
-	case !alive && (!tick || st.fails >= rules.failCycles):
-		for i, d := range c.devices {
-			if i != curIdx && c.usable[i] {
-				e.tgRemember(st, d, e.tgProbe(g, st, d))
+	if target == "" && !held {
+		// текущий мёртв: первый живой, хоть какой-то туннель (как в наборе)
+		for _, ms := range c.states {
+			if ms.Device == cur || !ms.OK {
+				continue
 			}
-		}
-		next := ""
-		for i, d := range c.devices {
-			if c.usable[i] && st.tgHealthy(tgRow(st, d, st.targets)) {
-				next = d
+			if e.tgProbeRemember(g, st, ms.Device) {
+				target = ms.Device
 				break
 			}
 		}
-		switch {
-		case next == "":
-			st.fails = 0 // не молотить матрицу каждый тик: перепроверка через failCycles
-			if !st.stuck {
-				st.stuck = true
-				e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s не отвечает через %s (%s), живого туннеля среди кандидатов нет - остаётся как есть",
-					g.Name, tgDeadList(res), cur, c.names[cur]))
-			}
-			st.note, st.noteBad = fmt.Sprintf("%s не отвечает через %s, живого туннеля нет", tgDeadList(res), cur), true
-		case next == cur:
-			st.fails = 0
-		default:
-			moves[g.ID] = next
-			st.fails, st.oks, st.stuck = 0, 0, false
-			st.note, st.noteBad = fmt.Sprintf("%s не отвечал через %s - переведено на %s", tgDeadList(res), cur, next), false
-			e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s через %s (%s) - перевожу на %s (%s)",
-				g.Name, tgDeadList(res), cur, c.names[cur], next, c.names[next]))
-		}
-	case alive && tick:
-		// текущий жив; выше по порядку есть кандидат - проверяем возврат.
-		// Только в тике: ручной запуск не принимает решений. Порог один -
-		// restoreCycles живых проб кандидата: ожидание «текущий держится»
-		// поверх удваивало возврат до 6 минут (прод 19.12)
-		for i, d := range c.devices {
-			if i == curIdx || (curIdx >= 0 && i > curIdx) || !c.usable[i] {
-				continue
-			}
-			e.tgRemember(st, d, e.tgProbe(g, st, d))
-			if st.tgHealthy(tgRow(st, d, st.targets)) {
-				need := rules.restoreCycles
-				if st.orderChanged {
-					need = 1
-				}
-				if st.restoreOks[d]++; st.restoreOks[d] >= need {
-					moves[g.ID] = d
-					st.fails, st.oks = 0, 0
-					st.note, st.noteBad = fmt.Sprintf("%s снова довозит - возвращён с %s", d, cur), false
-					e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s (%s) снова отвечает - возвращаю с %s (%s)",
-						g.Name, d, c.names[d], cur, c.names[cur]))
-				}
-			} else {
-				st.restoreOks[d] = 0
-			}
-		}
-	default:
-		if alive {
-			st.stuck = false
-			st.note = ""
-		} else {
-			st.note, st.noteBad = fmt.Sprintf("%s через %s: %d/%d отказов", tgDeadList(res), cur, st.fails, rules.failCycles), true
-		}
 	}
+	switch {
+	case target != "" && target != cur:
+		moves[g.ID] = target
+		st.stuck = false
+		st.noteBad = false
+		if held {
+			st.note = fmt.Sprintf("%s снова довозит - возвращён с %s", target, cur)
+			e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s (%s) снова отвечает - возвращаю с %s (%s)",
+				g.Name, target, c.names[target], cur, c.names[cur]))
+		} else {
+			st.note = fmt.Sprintf("%s не отвечал через %s - переведено на %s", deadNow, cur, target)
+			e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s через %s (%s) - перевожу на %s (%s)",
+				g.Name, deadNow, cur, c.names[cur], target, c.names[target]))
+		}
+	case alive:
+		st.stuck = false
+		st.note, st.noteBad = "", false
+	case held:
+		st.note = fmt.Sprintf("%s через %s: %d/%d отказов", deadNow, cur, st.trustOfLocked(cur).fails, rules.failCycles)
+		st.noteBad = true
+	default:
+		why := deadNow
+		if alive {
+			why = "пул не считает туннель живым"
+		}
+		if !st.stuck {
+			st.stuck = true
+			e.store.LogEvent(key, "tg", fmt.Sprintf("группа %s: %s через %s (%s), живого туннеля среди кандидатов нет - остаётся как есть",
+				g.Name, why, cur, c.names[cur]))
+		}
+		st.note, st.noteBad = fmt.Sprintf("%s через %s, живого туннеля нет", why, cur), true
+	}
+}
+
+// tgProbeRemember - проба целей группы через туннель с записью в матрицу;
+// false - туннель адресов группы не довозит.
+func (e *Engine) tgProbeRemember(g *magitrickle.Group, st *tgGroup, device string) bool {
+	res := e.tgProbe(g, st, device)
+	e.tgRemember(st, device, res)
+	return st.tgHealthy(res)
 }
 
 func tgRow(st *tgGroup, device string, targets []string) []MTProtoResult {
@@ -666,12 +709,12 @@ func (e *Engine) TGViews(groups []magitrickle.Group, bundles []store.Bundle) map
 		if st == nil || len(st.targets) == 0 {
 			continue
 		}
-		members, devices, _, _ := e.tgCandidates(*g, bundles, slots)
+		members, states, _ := e.tgCandidates(*g, bundles, slots)
 		v := TGGroupView{GroupID: g.ID, Name: g.Name, Device: g.Interface, Note: st.note, Members: []TGMemberVerdict{}}
 		v.Alive = st.tgHealthy(tgRow(st, g.Interface, st.targets))
 		for j, m := range members {
-			mv := TGMemberVerdict{Member: m, Device: devices[j], Unknown: true}
-			if row := tgRow(st, devices[j], st.targets); len(row) > 0 {
+			mv := TGMemberVerdict{Member: m, Device: states[j].Device, Unknown: true}
+			if row := tgRow(st, states[j].Device, st.targets); len(row) > 0 {
 				mv.Unknown, mv.OK, mv.Results = false, st.tgHealthy(row), row
 			}
 			v.Members = append(v.Members, mv)

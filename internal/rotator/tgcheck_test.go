@@ -360,20 +360,15 @@ func TestTGMixedBundleKeepsCheckerGroups(t *testing.T) {
 	*c.state = append(*c.state, magitrickle.Group{ID: "plain", Name: "обычная", Interface: "nwg7", Enable: true})
 	c.st.UpdateBundle("tg", store.Bundle{Name: "tg", Members: []string{"primary", "backup"}, Groups: []string{"dc2", "dc4", "plain"}})
 	c.tick(1)
-	// приоритетный пул умер генерически (пробы пула): обычная группа уходит
-	// на запасной, tg-группы стоят - DC через nwg7 живы
+	// приоритетный пул умер генерически (пробы пула): обычную группу уводит
+	// набор, tg-группы уводит чекер - пул признал участника мёртвым (вариант
+	// А), механики не спорят о группах друг друга
 	c.fb2(false)
 	c.killPool("primary")
 	c.tick(3)
 	c.iface("plain", "nwg5")
-	c.iface("dc2", "nwg7")
-	c.iface("dc4", "nwg7")
-	// DC2 умер через nwg7 - уходит только tg-dc2, обычная группа при этом
-	// держится на nwg5 (nwg7 генерически мёртв)
-	c.killDC2("nwg7")
-	c.tick(3)
 	c.iface("dc2", "nwg5")
-	c.iface("plain", "nwg5")
+	c.iface("dc4", "nwg5")
 }
 
 // одиночная группа с политикой «через интерфейс»: кандидаты - текущий
@@ -630,4 +625,50 @@ func TestTGOrderUnchangedKeepsRestoreHysteresis(t *testing.T) {
 	c.iface("dc2", "nwg5")
 	c.tick(3)
 	c.iface("dc2", "nwg7")
+}
+
+// Вариант А (слово владельца 21.12): участника мёртвым признаёт пул.
+// Приоритетный пул ушёл в фоллбэк - его туннель для чекера мёртв, даже
+// если DC через него пока отвечают: вслед за пулом интерфейс уйдёт вниз
+// и телеграм умрёт целиком. Группы с адресами DC уходят на запасной.
+func TestTGFallbackPoolMemberIsDeadForChecker(t *testing.T) {
+	c := newTGCase(t)
+	c.tick(1)
+	c.fb2(false)
+	c.killPool("primary")
+	c.tick(3)
+	c.iface("dc2", "nwg5")
+	c.iface("dc4", "nwg5")
+}
+
+// неподтверждённый участник не цель: после ротации пул обязан подтвердить
+// туннель пробой, пока этого нет - переводить на него группу нельзя
+// (обычный набор неподтверждённого тоже не берёт)
+func TestTGUnconfirmedMemberIsNotTarget(t *testing.T) {
+	c := newTGCase(t)
+	c.tick(1)
+	c.killDC2("nwg7")
+	c.st.MutateState("backup", func(s *store.PoolState) { s.Confirmed = false })
+	c.tick(3)
+	c.iface("dc2", "nwg7") // мёртв по DC, живой цели нет
+	// пул подтвердил запасной - уходим
+	c.st.MutateState("backup", func(s *store.PoolState) { s.Confirmed = true })
+	c.tick(1)
+	c.iface("dc2", "nwg5")
+}
+
+// группа на туннеле вне кандидатов (текущего нет среди кандидатов, прод
+// 21.12): это не возврат, а обычный перевод к первому доверенному -
+// событие «возвращаю» здесь ложно, возвращать некуда
+func TestTGClaimFromForeignTunnelIsSwitchNotReturn(t *testing.T) {
+	c := newTGCase(t)
+	c.tick(1)
+	(*c.state)[0].Interface = "nwg9" // туннель вне набора
+	c.tick(3)
+	c.iface("dc2", "nwg7")
+	for _, ev := range c.st.Events() {
+		if strings.Contains(ev.Message, "возвращаю") {
+			t.Fatalf("ложный возврат к своему туннелю: %+v", ev)
+		}
+	}
 }
