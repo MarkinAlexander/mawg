@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 
 	"mawg/internal/magitrickle"
@@ -80,6 +82,25 @@ func (e *Engine) monitorMagitrickle() {
 		return
 	}
 	if due {
+		// Правила в ядре: Кинетик перезагружает файрвол при применении
+		// конфига пула и сносит все цепочки MT. MT их восстанавливает сам, но
+		// транзакт может падать (прыжок на несуществующую цепочку,
+		// iptables-restore v1.4.21) - тогда API и DNS-прокси живы, а весь
+		// трафик групп идёт напрямую. Прод 21.12: группы молча шли мимо
+		// туннелей, пока владелец не заметил руками
+		if reason, bad := e.mtRulesInKernel(ctx); bad {
+			e.store.LogEvent("magitrickle", "monitor", reason+" - перезапускаю демона")
+			e.healMagitrickle("monitor", time.Minute)
+			return
+		}
+		// LAN-путь DNS: безобидное имя должно резолвиться так, как это делает
+		// клиент локалки. DNS-проба ниже спрашивает сам прокси MT (3553) и не
+		// видит, если перенаправление 53 -> 3553 отвалилось вместе с правилами
+		if reason, bad := e.lanDNSResolves(); bad {
+			e.store.LogEvent("magitrickle", "monitor", reason+" - перезапускаю демона")
+			e.healMagitrickle("monitor", time.Minute)
+			return
+		}
 		// DNS-проба через MT: клин save-пути MT (прод-Кинетик 18-19.12)
 		// убивал DNS-листенеры 3553 при живом API - LAN DNS стоял, а mawg
 		// считал MT здоровым (API-пинг проходил) и не рестартил. Теперь
@@ -109,6 +130,62 @@ func (e *Engine) monitorMagitrickle() {
 		e.mt.RefreshShadow(ctx)
 	}
 }
+
+// mtRulesInKernel - у включённых групп MT есть цепочки в mangle. Пустой
+// mangle при включённых группах - весь трафик идёт мимо туннелей. Возвращает
+// причину, если что-то не так. Ошибка чтения - не вывод: платформа без shell
+// или iptables недоступен на мгновение не должны вызывать рестарт.
+func (e *Engine) mtRulesInKernel(ctx context.Context) (reason string, bad bool) {
+	runner, has := e.backend.(platform.ShellRunner)
+	if !has {
+		return "", false
+	}
+	groups, err := e.mt.Groups(ctx)
+	if err != nil {
+		return "", false
+	}
+	enabled := 0
+	for _, g := range groups {
+		if g.Enable {
+			enabled++
+		}
+	}
+	if enabled == 0 {
+		return "", false
+	}
+	out, err := runner.RunShell("iptables -t mangle -S 2>/dev/null | grep -c '^-N MT_'", 10*time.Second)
+	if err != nil {
+		return "", false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return "", false
+	}
+	// служебные цепочки (MT_OUTPUT) тоже попадают в счёт: вердикт только по
+	// «цепочек меньше, чем включённых групп»
+	if n >= enabled {
+		return "", false
+	}
+	return fmt.Sprintf("правил MagiTrickle в ядре нет: цепочек %d при включённых группах %d (файрвол роутера перезагрузился, демону не удалось их восстановить)", n, enabled), true
+}
+
+// lanDNSResolves - безобидное имя резолвится на самом роутере, как его
+// резолвит клиент локалки. Ловит отвалившееся перенаправление 53 -> 3553 и
+// мёртвый DNS-путь целиком, когда сам прокси MT на 3553 ещё отвечает.
+func (e *Engine) lanDNSResolves() (reason string, bad bool) {
+	addrs, err := lanDNSLookup(lanDNSProbeHost)
+	if err != nil || len(addrs) == 0 {
+		return fmt.Sprintf("%s не резолвится на роутере (%v): DNS локалки не работает", lanDNSProbeHost, err), true
+	}
+	return "", false
+}
+
+// lanDNSProbeHost - безобидное имя для DNS-пробы LAN-пути.
+const lanDNSProbeHost = "ya.ru"
+
+// lanDNSLookup - резолвер LAN-пробы; тесты подменяют, чтобы не зависеть
+// от сети машины разработчика.
+var lanDNSLookup = net.LookupIP
 
 // mtDNSAlive - DNS-проба UDP-запросом к DNS-прокси MT (127.0.0.1:3553).
 // Ответ любой длины = прокси жив; таймаут/ошибка = листенер мёртв.
