@@ -159,6 +159,10 @@ describe('GroupOverrideSection', () => {
 
     const w = mount(GroupOverrideSection, { props: { groupId: 'g1', open: false } })
     await w.setProps({ open: true })
+    // кнопка отрисовывается до загрузки override: клик по ней раньше времени
+    // считает существующие правила пустыми и зовёт второе подтверждение
+    // (покрытие) - на быстрой машине гонка не видна, CI ловил confirm x2
+    await vi.waitFor(() => expect(w.text()).toContain('включено 1'))
     await vi.waitFor(() => expect(w.findAll('button').some((b) => b.text().includes('Telegram'))).toBe(true))
     await w.findAll('button').find((b) => b.text().includes('Telegram'))!.trigger('click')
     expect(confirmMock).toHaveBeenCalledTimes(1)
