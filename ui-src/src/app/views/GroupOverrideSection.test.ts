@@ -8,11 +8,16 @@ import { cidrCovers } from './overrideLogic'
 const { confirmMock } = vi.hoisted(() => ({ confirmMock: vi.fn() }))
 vi.mock('../../stores/confirm', () => ({ useConfirm: () => ({ confirm: confirmMock }) }))
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.unstubAllGlobals()
   const { state } = useGroups()
   state.autoSave = true
   state.draft = { active: false, dirty: 0 }
+  state.groups = []
+  // хвост предыдущего теста: waitFor(saved) выходит до его refresh(true),
+  // опоздавший феч /mt/groups догоняет уже в следующем тесте и затирает
+  // группы моком (прод-гонка CI ubuntu: confirm x2). глотаем хвост тиком
+  await new Promise((r) => setTimeout(r, 0))
   state.groups = []
   confirmMock.mockReset().mockResolvedValue(true)
 })
