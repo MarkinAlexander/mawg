@@ -3,6 +3,7 @@ package web
 // Хендлеры/логика системных зависимостей (из server.go).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -40,6 +41,7 @@ func (s *Server) systemCheck() provision.Result {
 	}
 	// MagiTrickle: opkg-версия пакета != ревизии нашего бинаря (форк
 	// ставится поверх пакета) - показываем реальную
+	s.rescueMagitrickle(res.Items)
 	s.enrichMagitrickleVersion(res.Items)
 	// sniq ставится нашим кодом из релиза GitHub (126-док): строка как у MT,
 	// действие перехватывает postSystemInstall
@@ -62,6 +64,33 @@ func (s *Server) systemCheck() provision.Result {
 		})
 	}
 	return res
+}
+
+// rescueMagitrickle - живой демон MT при отсутствии записи в opkg/apk
+// (ручная установка, снесённая запись после сбоя установки): строка
+// зависимостей «нет - установить» рядом с работающим MT путала
+// пользователей и звала установку поверх живого демона (жалобы 24.12,
+// v0.9.0). Живой демон - главная правда: «установлен» с версией из его
+// API; версию и действия обновления достроит enrichMagitrickleVersion.
+// Мёртвый демон не спасаем: установка остаётся путём восстановления.
+func (s *Server) rescueMagitrickle(items []provision.Item) {
+	if s.mt == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if !s.mt.Available(ctx) {
+		return
+	}
+	for i := range items {
+		if items[i].ID != "magitrickle" || items[i].Installed {
+			continue
+		}
+		items[i].Installed = true
+		items[i].Version = s.mtRealVersion(ctx)
+		items[i].Action, items[i].ActionLabel, items[i].Confirm = "", "", ""
+		items[i].Note = "работает; установлен вне пакетного менеджера - записи в opkg/apk нет"
+	}
 }
 
 func (s *Server) getSystemCheck(w http.ResponseWriter, r *http.Request) {
