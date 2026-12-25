@@ -1,7 +1,6 @@
 package web
 
 import (
-	"net/http"
 	"strings"
 	"testing"
 
@@ -9,9 +8,8 @@ import (
 	"mawg/internal/wgconf"
 )
 
-// Антиобфускация и уровни в карточке пула (слово владельца): голому
-// конфигу - AWG-вариант, 2.0 - снутый вариант (комментарии остаются),
-// 3.x - никаких преобразований.
+// Антиобфускация и уровни в карточке пула: голому конфигу - AWG-вариант,
+// 2.0 и 3.x - снутый вариант (комментарии остаются) и как есть.
 
 const protonLikeWebConf = `[Interface]
 PrivateKey = RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR=
@@ -75,34 +73,21 @@ func TestPoolConfigLevelDownloads(t *testing.T) {
 		t.Error("AWG-вариант поверх 2.0 должен отдавать конфиг без изменений")
 	}
 
-	// 3.x: variant=plain - честный отказ
-	resp := mustStatus(t, ts.URL+"/api/v1/pools/proton2/configs/awg3.conf?variant=plain")
-	if resp.statusCode != http.StatusBadRequest {
-		t.Fatalf("3.x plain: %d, ожидали 400", resp.statusCode)
+	// 3.x: variant=plain снимает и 3.x-поля (HP-ключ), комментарии остаются;
+	// заведётся ли голый - забота скачивающего
+	plain3 := warpGetBody(mustGet(t, ts.URL+"/api/v1/pools/proton2/configs/awg3.conf?variant=plain"))
+	if strings.Contains(plain3, "HeaderProtectionKey") || strings.Contains(plain3, "Jc = 3") {
+		t.Error("3.x-поля не снялись")
 	}
-	if !strings.Contains(resp.body, "3.x") {
-		t.Errorf("в отказе нет диагноза: %s", resp.body)
+	if !strings.Contains(plain3, "# Server: US-FREE#34") || !strings.Contains(plain3, "Endpoint = 203.0.113.44:51821") {
+		t.Error("снутый 3.x потерял комментарии/пиры")
 	}
-	// 3.x: raw без вариантов - отдаётся как есть (кнопок в панели нет)
+	if _, err := wgconf.Parse([]byte(plain3)); err != nil {
+		t.Errorf("снутый 3.x не разбирается: %v", err)
+	}
+	// 3.x: raw без вариантов - отдаётся как есть
 	rawBody := warpGetBody(mustGet(t, ts.URL+"/api/v1/pools/proton2/configs/awg3.conf"))
 	if !strings.Contains(rawBody, "HeaderProtectionKey") {
 		t.Error("raw 3.x конфиг изменился")
 	}
-}
-
-type statusResp struct {
-	statusCode int
-	body       string
-}
-
-func mustStatus(t *testing.T, url string) statusResp {
-	t.Helper()
-	resp, err := http.Get(url)
-	if err != nil {
-		t.Fatalf("GET %s: %v", url, err)
-	}
-	defer resp.Body.Close()
-	buf := make([]byte, 1<<16)
-	n, _ := resp.Body.Read(buf)
-	return statusResp{statusCode: resp.StatusCode, body: string(buf[:n])}
 }

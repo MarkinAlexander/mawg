@@ -207,21 +207,16 @@ func (s *Server) getPoolConfigRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	// Варианты скачивания (кнопки - по уровню конфига, configView.Awg):
 	//  - variant=awg: добавить поля обфускации 2.0 (только голому);
-	//  - variant=plain: АНТИОБФУСКАЦИЯ - снять поля AmneziaWG, комментарии
-	//    сохраняются. AWG 3.x не приводим (слово владельца: «до ВГ
-	//    смысла нет, скорее всего не заведётся»).
+	//  - variant=plain: АНТИОБФУСКАЦИЯ - снять весь набор AmneziaWG
+	//    (2.0 и 3.x: HP-ключ, таймеры, J/L), комментарии сохраняются.
+	//    Настоящий 3.x голым WG скорее всего не заведётся - там 3.x-поля
+	//    не косметика; стягивать или нет, решает сам скачивающий.
 	dlName := file
 	switch v := r.URL.Query().Get("variant"); v {
 	case "awg":
 		data = warp.WithAWGFields(data)
 		dlName = strings.TrimSuffix(file, ".conf") + ".awg.conf"
 	case "plain":
-		if wgconf.AwgLevelOf(data) == wgconf.Awg3 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error": "конфиг AmneziaWG 3.x - до чистого WireGuard не приводим: 3.x-поля критичны, голым он не заведётся",
-			})
-			return
-		}
 		data = wgconf.StripAWGParams(data)
 	}
 	// attachment с именем файла: без этого браузеры при сохранении
