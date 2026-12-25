@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-function tlog(v: unknown) { console.log('CFGDL:', v) }
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import PoolCard from './PoolCard.vue'
@@ -748,7 +747,7 @@ describe('PoolCard - скачивание по уровню конфига (ан
     ],
   };
 
-  it('голый WG - только он сам; awg2 - WG (снять) + AWG (как есть); awg3 - никаких', () => {
+  it('голый WG - только он сам; awg2 и awg3 - WG (снять) + AWG (как есть)', () => {
     const w = makeCard(levelsPool);
     const html = w.html();
     // plain (голый WG): только как есть, ничего не накидываем
@@ -757,9 +756,9 @@ describe('PoolCard - скачивание по уровню конфига (ан
     // awg2: WG антиобфускация + AWG как есть (свои поля)
     expect(html).toContain('configs/b.conf?variant=plain');
     expect(html).toContain('configs/b.conf"');
-    // awg3: преобразований не предлагаем
-    expect(html).not.toContain('c.conf?variant');
-    tlog(html.match(/href="[^"]*configs[^"]*"/g));
+    // awg3: те же две, WG снимает весь набор, AWG как есть
+    expect(html).toContain('configs/c.conf?variant=plain');
+    expect(html).toContain('configs/c.conf"');
     w.unmount();
   });
 });

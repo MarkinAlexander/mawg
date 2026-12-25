@@ -361,12 +361,13 @@ async function copyConfig(): Promise<void> {
           </UiButton>
           <!-- явный выбор активного конфига (слово владельца): бэкенд-эндпоинт
                /activate был, UI не выставлял; конфликт адресов валидирует сервер -->
-          <!-- скачивание для внешнего клиента - по уровню конфига (слово
-               владельца, третья правка): голый WG - только он сам
-               (ничего не накидываем; AWG-вариант - возможно в будущем,
-               другим цветом с пометкой «наша обфускация»); 2.0 - обе:
+          <!-- скачивание для внешнего клиента - по уровню конфига:
+               голый WG - только он сам (ничего не накидываем); 2.0 -
                WG = антиобфускация (снять поля, комментарии остаются),
-               AWG = как есть со своими полями; 3.x - никаких -->
+               AWG = как есть со своими полями; 3.x - те же две:
+               WG снимает и 3.x-поля (настоящий 3.x голым скорее всего
+               не заведётся - пробовать или нет, решает скачивающий),
+               AWG = как есть -->
           <a
             v-if="c.awg === 'plain'"
             class="cfgdl"
@@ -386,6 +387,20 @@ async function copyConfig(): Promise<void> {
               :href="`/api/v1/pools/${encodeURIComponent(pool.name)}/configs/${encodeURIComponent(c.file)}`"
               :download="c.file"
               title="скачать как есть (поля обфускации уже в конфиге)"
+            >AWG</a>
+          </template>
+          <template v-else-if="c.awg === 'awg3'">
+            <a
+              class="cfgdl"
+              :href="`/api/v1/pools/${encodeURIComponent(pool.name)}/configs/${encodeURIComponent(c.file)}?variant=plain`"
+              :download="c.file"
+              title="антиобфускация: снять все поля AmneziaWG, включая 3.x (голый WireGuard; настоящий 3.x без них скорее всего не заведётся)"
+            >WG</a>
+            <a
+              class="cfgdl"
+              :href="`/api/v1/pools/${encodeURIComponent(pool.name)}/configs/${encodeURIComponent(c.file)}`"
+              :download="c.file"
+              title="скачать как есть (поля обфускации 3.x уже в конфиге)"
             >AWG</a>
           </template>
           <UiButton

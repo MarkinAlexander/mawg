@@ -105,6 +105,30 @@ describe('PoolConfigsSection - просмотр конфига', () => {
   });
 });
 
+describe('PoolConfigsSection - скачивание по уровню обфускации', () => {
+  it('3.x: WG снимает поля (?variant=plain) с честной подсказкой, AWG как есть; голому - только WG', () => {
+    const p3 = { ...pool, configs: [
+      { file: 'warpv1.conf', original: 'WARPv1_19', endpoint: '198.51.100.1:1', enabled: true, awg: 'awg3' },
+      { file: 'plain.conf', original: 'plain', endpoint: '198.51.100.2:2', enabled: true, awg: 'plain' },
+    ] } as unknown as PoolView;
+    useStatus().state.data = {
+      version: 'v', platform: 'openwrt', backendName: 'openwrt', authEnabled: false,
+      nativeAWG3: false, mtSources: true, pools: [p3], engine: undefined,
+    } as Status;
+    const w = mount(PoolConfigsSection, { props: { pool: p3 } });
+    const links = w.findAll('a.cfgdl');
+    expect(links.map((l) => l.text())).toEqual(['WG', 'AWG', 'WG']);
+    const [wg3, awg3, wgPlain] = links;
+    expect(wg3.attributes('href')).toContain('?variant=plain');
+    expect(wg3.attributes('title')).toContain('включая 3.x');
+    expect(awg3.attributes('href')).not.toContain('variant');
+    expect(awg3.attributes('title')).toContain('3.x уже в конфиге');
+    expect(wgPlain.attributes('href')).not.toContain('variant');
+    expect(wgPlain.attributes('title')).toContain('как есть');
+    w.unmount();
+  });
+});
+
 describe('PoolConfigsSection - массовое удаление', () => {
   const calls: { url: string; method?: string; body?: string }[] = [];
   function stub(): void {
