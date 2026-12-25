@@ -126,7 +126,7 @@ async function onUploadFile(e: Event): Promise<void> {
 async function removeBackup(b: BackupInfo): Promise<void> {
   const ok = await confirm({
     title: 'Удаление бэкапа',
-    text: `Удалить ${b.name} с роутера? Скачанная на ПК копия останется.`,
+    text: `Удалить ${b.name} с роутера?`,
     okLabel: 'Удалить',
   });
   if (!ok) return;
@@ -371,7 +371,7 @@ async function impGo(): Promise<void> {
         variant="icon"
         danger-icon
         :busy="backupBusy === 'del-' + b.name"
-        tooltip="удалить копию с роутера; скачанная на ПК остаётся"
+        tooltip="удалить копию с роутера"
         @click="removeBackup(b)"
       >
         <UiIcon name="trash" />
