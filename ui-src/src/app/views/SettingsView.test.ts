@@ -30,6 +30,7 @@ function apiStub(opts: {
   putNeedRestart?: boolean
   putAllowedIps?: Array<{ v: string; on: boolean }>
   pwError?: string
+  rci?: { configured: boolean; ok: boolean; checked: boolean; error?: string }
 } = {}) {
   return vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
     const method = init?.method || 'GET';
@@ -42,6 +43,9 @@ function apiStub(opts: {
         );
       }
       return new Response(JSON.stringify({ ...srvData, ...opts.srv }), { status: 200 });
+    }
+    if (url.endsWith('/rcitoken')) {
+      return new Response(JSON.stringify(opts.rci ?? { configured: false, ok: false, checked: false }), { status: 200 });
     }
     if (url.endsWith('/lan/clients')) {
       return new Response(JSON.stringify({ clients: [{ ip: '192.168.0.50', name: 'tv' }] }), { status: 200 });
@@ -300,6 +304,40 @@ describe('SettingsView - ручная установка бинаря mawg', () 
     // диалог ожидания возврата панели открыт
     const dlg = w.findAll('h3').map((x) => x.text());
     expect(dlg.some((t) => t.includes('Установка бинаря'))).toBe(true);
+    w.unmount();
+  });
+});
+
+describe('SettingsView - RCI-токен', () => {
+  it('бейдж проверки: живой токен зеленым, отказ роутера красным с диагнозом', async () => {
+    let w = await makeView({ rci: { configured: true, ok: true, checked: true } });
+    await vi.waitFor(() => {
+      const b = w.findAll('.uibadge').find((x) => x.text() === 'токен работает');
+      expect(b).toBeTruthy();
+      expect(b!.classes()).toContain('v-ok');
+    });
+    w.unmount();
+
+    w = await makeView({ rci: { configured: true, ok: false, checked: true, error: 'HTTP 401: authentication failed' } });
+    await vi.waitFor(() => {
+      const b = w.findAll('.uibadge').find((x) => x.text() === 'токен не работает');
+      expect(b).toBeTruthy();
+      expect(b!.classes()).toContain('v-err');
+      expect(b!.attributes('title')).toContain('401');
+    });
+    w.unmount();
+
+    // проверка не выполнялась (нет токена) - бейджа нет вовсе
+    w = await makeView({ rci: { configured: false, ok: false, checked: false } });
+    await nextTick();
+    expect(w.findAll('.uibadge').some((x) => x.text().includes('токен'))).toBe(false);
+    w.unmount();
+  });
+
+  it('подсказка называет точный путь создания токена в Keenetic', async () => {
+    const w = await makeView({ rci: { configured: false, ok: false, checked: false } });
+    await vi.waitFor(() => expect(w.text()).toContain('Токены доступа'));
+    expect(w.text()).toContain('Пользователи и доступ');
     w.unmount();
   });
 });

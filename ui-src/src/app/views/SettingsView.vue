@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  UiBadge,
   UiBanner,
   UiButton,
   UiCard,
@@ -373,24 +374,29 @@ async function logout(): Promise<void> {
   window.location.reload();
 }
 
-// RCI-токен (только Keenetic; легаси refreshRCIToken 2978)
+// RCI-токен (только Keenetic; легаси refreshRCIToken 2978). Сервер при
+// GET делает живой ping RCI - бейдж показывает, токен вообще работает
 const isKeenetic = computed(() => status.data?.platform === 'keenetic');
 const rciConfigured = ref<boolean | null>(null);
+const rciCheck = ref<{ ok: boolean; checked: boolean; error?: string } | null>(null);
 const rciToken = ref('');
 const rciPlaceholder = computed(() =>
   rciConfigured.value ? 'задан (скрыт) - введите новый для замены' : 'X-NDMA-TKN',
 );
+async function rciLoad(): Promise<void> {
+  try {
+    const r = await api<{ configured: boolean; ok: boolean; checked: boolean; error?: string }>('GET', '/rcitoken');
+    rciConfigured.value = r.configured;
+    rciCheck.value = { ok: r.ok, checked: r.checked, error: r.error };
+  } catch {
+    // строка токена останется с дефолтным плейсхолдером
+  }
+}
 // статус приходит глобальным поллингом позже монтирования - ловим момент
 watch(
   isKeenetic,
-  async (k) => {
-    if (!k || rciConfigured.value !== null) return;
-    try {
-      const r = await api<{ configured: boolean }>('GET', '/rcitoken');
-      rciConfigured.value = r.configured;
-    } catch {
-      // строка токена останется с дефолтным плейсхолдером
-    }
+  (k) => {
+    if (k && rciConfigured.value === null) void rciLoad();
   },
   { immediate: true },
 );
@@ -402,6 +408,7 @@ async function rciSave(): Promise<void> {
     push('Токен сохранен');
     rciToken.value = '';
     rciConfigured.value = true;
+    await rciLoad(); // сразу видно, живой ли токен
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
   }
@@ -577,8 +584,14 @@ async function subHwidClear(): Promise<void> {
     <template v-if="isKeenetic">
       <div class="sect">
         Токен локального API Keenetic<UiHelp :text="G.rci" />
+        <UiBadge
+          v-if="rciCheck && rciCheck.checked"
+          :text="rciCheck.ok ? 'токен работает' : 'токен не работает'"
+          :variant="rciCheck.ok ? 'ok' : 'err'"
+          :tooltip="rciCheck.ok ? 'панель сходила в роутер с этим токеном и получила ответ' : rciCheck.error"
+        />
       </div>
-      <UiHint text="На прошивках 5.2+ роутер требует токен для локальных команд (ошибка NDM-4515): создайте его в веб-интерфейсе Keenetic и вставьте сюда. Без токена панель работает медленнее. На 5.1 и старее не нужен." />
+      <UiHint text="Токен нужен на прошивках 5.2+ (без него роутер отвечает ошибкой NDM-4515), на 5.1 и старее не требуется. Создаётся в веб-интерфейсе Keenetic: Управление - Пользователи и доступ, вкладка Токены доступа, кнопка Добавить токен. Имя задайте латиницей (например mawg). Токен показывается только один раз - сразу скопируйте и вставьте сюда. После сохранения панель сразу проверит его живым запросом к роутеру." />
       <UiInput
         v-model="rciToken"
         label="RCI-токен"
