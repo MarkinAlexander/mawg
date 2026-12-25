@@ -54,28 +54,26 @@ func (s *Server) poolDevices() map[string]bool {
 	return out
 }
 
-// ifaceBroken - устройство не принадлежит живому пулу и линк не UP
-// (отсутствует, DOWN или снесён на роутере): трафик через него не идёт
-func (s *Server) ifaceBroken(device string, links, pools map[string]bool) bool {
-	if device == "" || pools[device] {
-		return false
-	}
-	up, ok := links[device]
-	return !ok || !up
-}
-
 // brokenIfaces - битые интерфейсы среди задействованных группами
-// (основной + запасной по политике)
+// (основной + запасной по политике). Битое: неизвестно системе (пул
+// удалён, туннель чужой исчез) либо реальный линк есть и он не UP.
+// Нет данных о линках (хост без ip(8)) - битым считается только
+// неизвестное системе устройство
 func (s *Server) brokenIfaces(groups []magitrickle.Group, policies map[string]store.GroupPolicy) map[string]bool {
-	links := linkStatesFn()
-	if links == nil {
-		return nil
-	}
+	known := s.knownDevices()
 	pools := s.poolDevices()
+	links := linkStatesFn()
 	broken := map[string]bool{}
 	for _, g := range groups {
 		check := func(d string) {
-			if s.ifaceBroken(d, links, pools) {
+			if d == "" || pools[d] {
+				return // живой пул перевешивает
+			}
+			if !known[d] {
+				broken[d] = true
+				return
+			}
+			if up, ok := links[d]; ok && !up {
 				broken[d] = true
 			}
 		}
@@ -154,7 +152,7 @@ func (s *Server) orphanSweep() {
 			continue
 		}
 		s.markOrphanLogGuard(g, cascades, func() {
-			found, err := s.toggleGroupInternal(ctx, g.ID, false)
+			found, _, err := s.toggleGroupInternal(ctx, g.ID, false)
 			if err != nil {
 				s.store.LogEvent("magitrickle", "orphan", "сирота не выключилась: "+g.Name+": "+err.Error())
 				return

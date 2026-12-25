@@ -733,7 +733,7 @@ func (s *Server) mtToggleGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewDecoder(r.Body).Decode(&req)
 	id := r.PathValue("id")
-	found, err := s.toggleGroupInternal(r.Context(), id, req.Enable)
+	found, draftMode, err := s.toggleGroupInternal(r.Context(), id, req.Enable)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -742,25 +742,31 @@ func (s *Server) mtToggleGroup(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if draftMode {
+		// ответ черновика несёт его состояние (114-док): тест мутации
+		// держится именно на этом
+		s.draftResponse(w, http.StatusOK, map[string]string{"ok": "ok"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "ok"})
 }
 
 // toggleGroupInternal - тумблер группы без HTTP: каскад - SetEnabled с
 // зеркалом умного каскада, иначе черновик (114-док) или рантайм MT.
-// Используется и панелью, и авто-выключением сирот (orphanSweep)
-func (s *Server) toggleGroupInternal(ctx context.Context, id string, enable bool) (bool, error) {
+// Используется и панелью, и авто-выключением сирот (orphanSweep).
+// draftMode - мутация легла в черновик: ответ должен нести его стейт
+func (s *Server) toggleGroupInternal(ctx context.Context, id string, enable bool) (found bool, draftMode bool, err error) {
 	if c := s.casc(); c != nil {
 		if _, isCasc := s.store.CascadeByGroup(id); isCasc {
 			if err := c.SetEnabled(ctx, id, enable); err != nil {
-				return false, err
+				return false, false, err
 			}
 			// тумблер служебной группы каскада меняет и автомат умного
 			// каскада - держим зеркало-стейт в согласии с MT (86-док)
 			s.engine.SmartCascadeSyncToggle(id, enable)
-			return true, nil
+			return true, false, nil
 		}
 	}
-	found := false
 	if !s.autoSaveOn() {
 		// 114-док: тумблер копится в черновике
 		if err := s.draftMutate(ctx, func(groups []magitrickle.Group) []magitrickle.Group {
@@ -774,11 +780,11 @@ func (s *Server) toggleGroupInternal(ctx context.Context, id string, enable bool
 			}
 			return groups
 		}); err != nil {
-			return false, err
+			return false, true, err
 		}
-		return found, nil
+		return found, true, nil
 	}
-	err := s.mtApplyGroups(ctx, func(groups []magitrickle.Group) bool {
+	err = s.mtApplyGroups(ctx, func(groups []magitrickle.Group) bool {
 		for i := range groups {
 			if groups[i].ID != id {
 				continue
@@ -793,9 +799,9 @@ func (s *Server) toggleGroupInternal(ctx context.Context, id string, enable bool
 		return false
 	})
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return found, nil
+	return found, false, nil
 }
 
 func (s *Server) mtDeleteGroup(w http.ResponseWriter, r *http.Request) {
