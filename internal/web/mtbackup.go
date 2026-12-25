@@ -115,6 +115,118 @@ func (s *Server) mtBackupGet(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
+func (s *Server) mtBackupDelete(w http.ResponseWriter, r *http.Request) {
+	file := r.PathValue("file")
+	if !mtBackupNameRe.MatchString(file) {
+		writeErrCode(w, http.StatusBadRequest, fmt.Errorf("чужое имя файла бэкапа"))
+		return
+	}
+	if err := os.Remove(s.backupPath(file)); err != nil {
+		writeErrCode(w, http.StatusNotFound, err)
+		return
+	}
+	s.store.LogEvent("backup", "delete", "бэкап удалён: "+file)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// лимит загрузки бэкапа: полный архив - сотни КБ, журнал под пару МБ;
+// согласован с общим multipart-лимитом limitBody (32 МБ)
+const mtBackupUploadMax = 32 << 20
+
+func (s *Server) mtBackupUpload(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeErrCode(w, http.StatusBadRequest, fmt.Errorf("файл не принят: %v", err))
+		return
+	}
+	f, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeErrCode(w, http.StatusBadRequest, fmt.Errorf("файл не найден в запросе"))
+		return
+	}
+	defer f.Close()
+	// имя строго нашего формата - тот же regexp, что у списка и рестора,
+	// чужие имена и traversal не проходят ещё до записи на диск
+	name := filepath.Base(hdr.Filename)
+	if !mtBackupNameRe.MatchString(name) {
+		writeErrCode(w, http.StatusBadRequest, fmt.Errorf("чужое имя файла бэкапа (нужен mt-shadow-*, mt-config-* или mawg-full-* нашей нумерации)"))
+		return
+	}
+	dst := s.backupPath(name)
+	if _, err := os.Stat(dst); err == nil {
+		writeErrCode(w, http.StatusConflict, fmt.Errorf("бэкап с таким именем уже есть на роутере"))
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(f, mtBackupUploadMax+1))
+	if err != nil {
+		writeErrCode(w, http.StatusBadRequest, fmt.Errorf("файл не дочитан: %v", err))
+		return
+	}
+	if len(data) > mtBackupUploadMax {
+		writeErrCode(w, http.StatusBadRequest, fmt.Errorf("файл больше 32 МБ - это не бэкап панели"))
+		return
+	}
+	if err := sniffBackup(name, data); err != nil {
+		writeErrCode(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		writeErrCode(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.store.LogEvent("backup", "upload", "бэкап загружен с ПК: "+name)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
+}
+
+// sniffBackup - проверка содержимого по виду бэкапа: мусорный файл
+// отбиваем сразу, а не на кнопке «восстановить»
+func sniffBackup(name string, data []byte) error {
+	if strings.HasPrefix(name, "mawg-full-") {
+		zr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return fmt.Errorf("файл не gzip: %v", err)
+		}
+		defer zr.Close()
+		tr := tar.NewReader(zr)
+		h, err := tr.Next()
+		if err != nil {
+			return fmt.Errorf("внутри не tar: %v", err)
+		}
+		if !strings.HasPrefix(path.Clean(h.Name), "mawg/") {
+			return fmt.Errorf("в архиве нет каталога mawg - это не полный бэкап панели")
+		}
+		return nil
+	}
+	if strings.HasPrefix(name, "mt-shadow-") && !strings.HasSuffix(name, ".gz") {
+		// старый несжатый shadow: JSON с группами
+		var dump struct {
+			Groups []json.RawMessage `json:"groups"`
+		}
+		if json.Unmarshal(data, &dump) != nil || len(dump.Groups) == 0 {
+			return fmt.Errorf("в файле нет групп - это не бэкап shadow")
+		}
+		return nil
+	}
+	// mt-config и сжатые shadow: внутри gzip (в shadow - JSON с группами)
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("файл не gzip: %v", err)
+	}
+	defer zr.Close()
+	head, err := io.ReadAll(io.LimitReader(zr, 1<<20))
+	if err != nil || len(head) == 0 {
+		return fmt.Errorf("gzip повреждён или пуст")
+	}
+	if strings.HasPrefix(name, "mt-shadow-") {
+		var dump struct {
+			Groups []json.RawMessage `json:"groups"`
+		}
+		if json.Unmarshal(head, &dump) != nil || len(dump.Groups) == 0 {
+			return fmt.Errorf("в файле нет групп - это не бэкап shadow")
+		}
+	}
+	return nil
+}
+
 func (s *Server) mtRestore(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		File string `json:"file"`
