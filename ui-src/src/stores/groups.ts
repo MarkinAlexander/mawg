@@ -3,7 +3,7 @@
 // правки правил перерендер откладывается, при выходе из правки применяется).
 // Мутации - тонкие обёртки: вызов API + force-refresh.
 import { reactive } from 'vue'
-import { api } from '../api/client'
+import { api, apiForm } from '../api/client'
 import type { ApplyDraftRes, AutoSaveRes, BackupInfo, DeviceBinding, DupInfo, DuplicatesRes, GroupPolicy, GroupView, ImportRulesRes, MtDraft, MtGroupsRes, MtIface, PolicyCycles, PresetsRes } from '../api/types'
 
 interface GroupsState {
@@ -258,6 +258,16 @@ export function useGroups() {
   async function restoreBackup(file: string): Promise<void> {
     await mutate(() => api('POST', '/mt/restore', { file }));
   }
+  async function deleteBackup(file: string): Promise<void> {
+    await api('DELETE', '/mt/backups/' + encodeURIComponent(file));
+    await loadBackups();
+  }
+  async function uploadBackup(file: File): Promise<void> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    await apiForm('POST', '/mt/backups', form);
+    await loadBackups();
+  }
   async function importGroups(mode: 'add' | 'replace', groups: unknown): Promise<{ added: number; rules: number; skipped?: string[] }> {
     return mutate(() => api<{ added: number; rules: number; skipped?: string[] }>('POST', '/mt/groups/import', { mode, groups }));
   }
@@ -398,6 +408,8 @@ export function useGroups() {
     saveBackupKeep,
     createBackup,
     restoreBackup,
+    deleteBackup,
+    uploadBackup,
     importGroups,
     createGroup,
     createDeviceGroup,

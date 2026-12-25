@@ -27,22 +27,33 @@ function groupsFixture(): GroupView[] {
 async function makeView() {
   const data = { backups: BACKUPS.map((b) => ({ ...b })), groups: groupsFixture(), imports: [] as unknown[] };
   const ok = (x: unknown = { ok: true }) => new Response(JSON.stringify(x), { status: 200 });
-  const f = vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+  const f = vi.fn(async (url: string, init?: { method?: string; body?: string | FormData }) => {
     const u = url;
-    if (u.endsWith('/mt/backups')) return ok({ backups: data.backups });
+    if (u.endsWith('/mt/backups') && (init?.method || 'GET') === 'GET') return ok({ backups: data.backups });
+    if (u.endsWith('/mt/backups') && init?.method === 'POST') {
+      const file = (init.body as FormData).get('file') as File;
+      data.backups.unshift({ name: file.name, kind: 'full', size: file.size, modified: '2026-10-14 05:05' });
+      return ok({ ok: true, name: file.name });
+    }
+    const delMatch = u.match(/\/mt\/backups\/(.+)$/);
+    if (delMatch && init?.method === 'DELETE') {
+      const name = decodeURIComponent(delMatch[1]);
+      data.backups = data.backups.filter((b) => b.name !== name);
+      return ok();
+    }
     if (u.endsWith('/mt/backup-keep') && (init?.method || 'GET') === 'GET') return ok({ keep: 10 });
-    if (u.endsWith('/mt/backup-keep') && init?.method === 'PUT') return ok({ keep: JSON.parse(init.body!).keep });
+    if (u.endsWith('/mt/backup-keep') && init?.method === 'PUT') return ok({ keep: JSON.parse(init.body as string).keep });
     if (u.endsWith('/mt/backup')) {
       data.backups.unshift({ name: 'mawg-full-20261014-040404.tar.gz', kind: 'full', size: 99, modified: '2026-10-14 04:04' });
       return ok();
     }
     if (u.endsWith('/mt/restore')) {
-      const file = JSON.parse(init!.body!).file;
+      const file = JSON.parse(init!.body as string).file;
       data.groups = [{ id: 'g9', name: 'из бэкапа', interface: 'i', enable: true, rules: [] }];
       return ok({ ok: true, file });
     }
     if (u.endsWith('/mt/groups/import')) {
-      const body = JSON.parse(init!.body!);
+      const body = JSON.parse(init!.body as string);
       data.imports.push(body);
       // бэкенд добавляет группы и назначает id сам - последующий
       // refresh (внутри importGroups) их вернёт
@@ -151,11 +162,57 @@ describe('BackupsView - серверные копии', () => {
     useConfirm().cancel();
     w.unmount();
   });
+
+  it('удаление: confirm с именем, DELETE, строка пропала из списка', async () => {
+    const { w, f } = await makeView();
+    const backups = card(w, 'card-backups');
+    const del = backups.findAll('button').filter((b) => b.text() === 'удалить');
+    expect(del).toHaveLength(3);
+    await del[0].trigger('click');
+    await nextTick();
+    expect(useConfirm().state.text).toContain('mawg-full-20261014-030303.tar.gz');
+    useConfirm().cancel();
+    expect(f.mock.calls.some((c) => (c[0] as string).includes('/mt/backups/'))).toBe(false);
+    expect(backups.findAll('.bkline')).toHaveLength(3); // отмена ничего не удалила
+
+    await backups.findAll('button').filter((b) => b.text() === 'удалить')[0].trigger('click');
+    await nextTick();
+    useConfirm().ok();
+    await vi.waitFor(() => {
+      const call = f.mock.calls.find((c) => (c[0] as string).includes('/mt/backups/'));
+      expect(call![1]!.method).toBe('DELETE');
+    });
+    await vi.waitFor(() => expect(backups.findAll('.bkline')).toHaveLength(2));
+    expect(useToast().toasts.list.map((t) => t.text)).toContain('Бэкап удалён: mawg-full-20261014-030303.tar.gz');
+    w.unmount();
+  });
+
+  it('загрузка с ПК: файл уходит multipart-ом, список перечитан, тост', async () => {
+    const { w, f } = await makeView();
+    const backups = card(w, 'card-backups');
+    const input = backups.findAll('input[type=file]')[0];
+    const file = new File(['archive-bytes'], 'mawg-full-20261014-050505.tar.gz', { type: 'application/gzip' });
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
+    await input.trigger('change');
+    await vi.waitFor(() => {
+      const post = f.mock.calls.find((c) => (c[0] as string).endsWith('/mt/backups') && c[1]?.method === 'POST');
+      expect(post).toBeTruthy();
+      const form = post![1]!.body as FormData;
+      expect(form).toBeInstanceOf(FormData);
+      expect((form.get('file') as File).name).toBe('mawg-full-20261014-050505.tar.gz');
+    });
+    await vi.waitFor(() => expect(backups.findAll('.bkline')).toHaveLength(4)); // перечитан
+    await vi.waitFor(() =>
+      expect(useToast().toasts.list.map((t) => t.text)).toContain('Бэкап загружен на роутер: mawg-full-20261014-050505.tar.gz'));
+    w.unmount();
+  });
 });
 
 describe('BackupsView - импорт из файла', () => {
   async function pickFile(w: ReturnType<typeof mount>, content: string, name = 'groups.mtrickle'): Promise<void> {
-    const input = w.findAll('input[type=file]')[0];
+    // инпут импорта в карточке переноса: выше появился свой file-инпут
+    // у загрузки бэкапов с ПК
+    const input = card(w, 'card-transfer').findAll('input[type=file]')[0];
     const file = new File([content], name, { type: 'application/json' });
     Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
     await input.trigger('change');
