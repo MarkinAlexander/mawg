@@ -107,16 +107,16 @@ func TestLxCoreItemStates(t *testing.T) {
 		t.Fatalf("lx без маркера: %+v", item)
 	}
 
-	// ядра нет: установка с нуля, статус «не установлен»
+	// ядра нет: установка с нуля, статус пустой - таблица рисует «нет»
 	withFS(t, 0, 0, false)
 	item = lxCoreItem(fakeRunner{}.run, "keenetic")
-	if item.Installed || item.Action != "singbox-lx" || item.Version != "" || item.StatusText != "не установлен" {
+	if item.Installed || item.Action != "singbox-lx" || item.Version != "" || item.StatusText != "" {
 		t.Fatalf("нет ядра: %+v", item)
 	}
 	if !strings.Contains(item.Confirm, "не установлено") {
 		t.Fatalf("confirm: %q", item.Confirm)
 	}
-	if item.ActionLabel != "установить ядро" {
+	if item.ActionLabel != "установить" {
 		t.Fatalf("метка установки должна быть нейтральной к источнику: %+v", item)
 	}
 

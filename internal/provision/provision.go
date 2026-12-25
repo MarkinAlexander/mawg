@@ -524,9 +524,9 @@ func lxCoreItem(run Runner, platform string) Item {
 			item.Confirm = "Ядро sing-box стоит, но версию прочитать не удалось - вероятно, роутер был занят и запуск не уложился в таймаут. Переустановка заменит бинарь нашей сборкой. " + confirm
 		}
 	case ver == "":
-		item.StatusText = "не установлен"
+		// статус пустой - таблица рисует общий «нет», как у прочих строк
 		item.Action = "singbox-lx"
-		item.ActionLabel = "установить ядро"
+		item.ActionLabel = "установить"
 		item.Confirm = "Сейчас ядро sing-box не установлено. " + confirm
 	case strings.Contains(ver, "-lx."), strings.Contains(ver, "-extended-"), marked:
 		// наша установка любого источника (маркер) либо сборка семейства
