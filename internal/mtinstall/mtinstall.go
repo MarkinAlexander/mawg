@@ -217,6 +217,15 @@ func ServicePaths(platform string) (initScript, socket, bin string) {
 
 var servicePaths = ServicePaths // подмена в тестах: бинарь во временном каталоге
 
+// ghClient - ходок к GitHub: у DefaultClient нет таймаутов, и загрузка
+// релиза могла висеть вечно на замершем соединении, пока у пользователя
+// крутится спиннер установки. Шапка ответа - 30с, вся загрузка - 15 мин
+var ghClient = func() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = 30 * time.Second
+	return &http.Client{Timeout: 15 * time.Minute, Transport: tr}
+}()
+
 // LatestRelease опрашивает GitHub API о последнем релизе форка.
 func LatestRelease(ctx context.Context) (*Release, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestAPI, nil)
@@ -224,9 +233,9 @@ func LatestRelease(ctx context.Context) (*Release, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ghClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("роутер не достучался до GitHub: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -715,9 +724,9 @@ func fetchTo(ctx context.Context, url, dest string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := ghClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("роутер не смог скачать релиз: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
