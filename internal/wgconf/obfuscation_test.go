@@ -46,6 +46,39 @@ func TestAwgLevelOf(t *testing.T) {
 	}
 }
 
+// TestAwgVer - чип версии: минимальная AmneziaWG, которая поднимет конфиг
+// (2.0-набор / HP-ключ и таймеры / включённые флаги 3.1 / голый).
+func TestAwgVer(t *testing.T) {
+	plain := "[Interface]\nPrivateKey = " + strings.Repeat("A", 43) + "=\nAddress = 172.16.0.2/32\n\n[Peer]\nPublicKey = " + testPeerKey() + "\nEndpoint = engage.cloudflareclient.com:500\n"
+	add := func(fields string) string {
+		return plain[:strings.Index(plain, "\n\n[Peer]")] + "\n" + fields + plain[strings.Index(plain, "\n\n[Peer]"):]
+	}
+	cases := []struct {
+		fields string
+		want   string
+	}{
+		{"", AwgVerWG},
+		{"Jc = 3\nH1 = 1\nI1 = <b 0x494e>\n", AwgVer20},
+		{"Jc = 4\nI1 = <r 50>\n", AwgVer20},
+		{"HeaderProtectionKey = AAAA\nRekeyAfterTime = 10-20\n", AwgVer30},
+		{"S1 = 40\nRandomTrailers = on\n", AwgVer31},
+		// 3.0-поля вместе с включённым флагом 3.1 - нужен минимум 3.1
+		{"HeaderProtectionKey = AAAA\nDisableCookies = on\n", AwgVer31},
+		// выключенные флаги протокол не меняют - версия по остальным полям
+		{"HeaderProtectionKey = AAAA\nDisableCookies = off\n", AwgVer30},
+		{"Jc = 3\nRandomTrailers = off\n", AwgVer20},
+	}
+	for _, tc := range cases {
+		got := AwgVersionOf([]byte(add(tc.fields)))
+		if got != tc.want {
+			t.Errorf("поля %q: версия %q, ожидали %q", tc.fields, got, tc.want)
+		}
+	}
+	if got := AwgVersionOf([]byte("мусор")); got != "" {
+		t.Errorf("мусор: %q, ожидали пусто", got)
+	}
+}
+
 // TestStripAWGParams - поля обфускации сняты, комментарии и прочее целы,
 // результат разбирается как чистый WG.
 func TestStripAWGParams(t *testing.T) {

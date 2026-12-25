@@ -106,7 +106,7 @@ func (s *Server) getStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		now := time.Now().Unix()
 		for _, c := range p.Configs {
-			cv := configView{File: c.File, Original: c.Original, Endpoint: c.Endpoint, Enabled: c.Enabled, Awg: c.Awg}
+			cv := configView{File: c.File, Original: c.Original, Endpoint: c.Endpoint, Enabled: c.Enabled, Awg: c.Awg, AwgVer: c.AwgVer}
 			if until, ok := st.Cooldowns[c.File]; ok {
 				cv.CoolFor = until - now
 			}
@@ -222,6 +222,9 @@ type configView struct {
 	// Awg - уровень обфускации (plain/awg2/awg3): панель по нему
 	// показывает кнопки скачивания WG/AWG.
 	Awg string `json:"awg,omitempty"`
+	// AwgVer - минимальная версия AmneziaWG (wg/awg2.0/awg3.0/awg3.1):
+	// панель рисует её жёлтым чипом у имени конфига
+	AwgVer string `json:"awgVer,omitempty"`
 }
 
 // poolProbeInfo - единый источник итога пробы пула (/status и /ifaces

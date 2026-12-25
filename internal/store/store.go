@@ -285,7 +285,7 @@ func (s *Store) createPool(name string, settings PoolSettings, freeConfig *wgcon
 			os.Remove(path)
 			return Pool{}, errors.New("не удалось сохранить конфиг Amnezia Free")
 		}
-		pool.Configs = []ManagedConfig{{File: file, Original: "Amnezia Free", Endpoint: cfg.Endpoint(), PublicKey: cfg.Peer.PublicKey, Addresses: cfg.Addresses, Enabled: true, Awg: freeConfig.Config.AwgLevel()}}
+		pool.Configs = []ManagedConfig{{File: file, Original: "Amnezia Free", Endpoint: cfg.Endpoint(), PublicKey: cfg.Peer.PublicKey, Addresses: cfg.Addresses, Enabled: true, Awg: freeConfig.Config.AwgLevel(), AwgVer: freeConfig.Config.AwgVer()}}
 	}
 	root := s.root
 	root.Pools = append(append([]Pool{}, s.root.Pools...), pool)
@@ -397,6 +397,7 @@ func (s *Store) AddConfigs(pool string, configs []wgconf.NamedConfig) (added int
 			Enabled:   true,
 			Addresses: nc.Config.Addresses,
 			Awg:       nc.Config.AwgLevel(),
+			AwgVer:    nc.Config.AwgVer(),
 		})
 		added++
 	}

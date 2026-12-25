@@ -49,10 +49,14 @@ func TestPoolConfigLevelDownloads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// /status несёт уровень - панель по нему рисует кнопки
+	// /status несёт уровень - панель по нему рисует кнопки, и версию -
+	// по ней рисует чип у имени
 	statusBody := warpGetBody(mustGet(t, ts.URL+"/api/v1/status"))
 	if !strings.Contains(statusBody, `"awg":"awg2"`) || !strings.Contains(statusBody, `"awg":"awg3"`) {
 		t.Error("в /status нет уровней конфигов")
+	}
+	if !strings.Contains(statusBody, `"awgVer":"awg2.0"`) || !strings.Contains(statusBody, `"awgVer":"awg3.0"`) {
+		t.Error("в /status нет версий конфигов")
 	}
 
 	// 2.0: variant=plain - антиобфускация, комментарии остаются

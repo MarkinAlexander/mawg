@@ -42,17 +42,22 @@ func Open(base string) (*Store, error) {
 		if s.state.Pools[s.root.Pools[i].Name] == nil {
 			s.state.Pools[s.root.Pools[i].Name] = NewPoolState()
 		}
-		// миграция: у конфигов, добавленных до появления поля Awg,
-		// уровень обфускации считается один раз при старте
+		// миграция: у конфигов, добавленных до появления полей Awg/AwgVer,
+		// уровень и версия считаются один раз при старте
 		for j := range s.root.Pools[i].Configs {
-			if s.root.Pools[i].Configs[j].Awg != "" {
+			if s.root.Pools[i].Configs[j].Awg != "" && s.root.Pools[i].Configs[j].AwgVer != "" {
 				continue
 			}
 			raw, err := os.ReadFile(filepath.Join(s.PoolDir(s.root.Pools[i].Name), s.root.Pools[i].Configs[j].File))
 			if err != nil {
 				continue
 			}
-			s.root.Pools[i].Configs[j].Awg = wgconf.AwgLevelOf(raw)
+			if s.root.Pools[i].Configs[j].Awg == "" {
+				s.root.Pools[i].Configs[j].Awg = wgconf.AwgLevelOf(raw)
+			}
+			if s.root.Pools[i].Configs[j].AwgVer == "" {
+				s.root.Pools[i].Configs[j].AwgVer = wgconf.AwgVersionOf(raw)
+			}
 			migratedAwg = true
 		}
 	}

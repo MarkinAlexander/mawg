@@ -18,6 +18,42 @@ const (
 	Awg3     = "awg3"  // 3.x: HP-ключ, таймеры, L/J-параметры - в WG не переводим
 )
 
+// версии для чипа у имени конфига: минимальная AmneziaWG, которая его
+// поднимет. 3.0 - HP-ключ, контент-паддинг, таймеры handshake; 3.1 -
+// только флаги random_trailers/disable_cookies. <r>-маркеры в I-полях
+// версии не двигают: они живут с v1.5, и kmod получает их как готовые
+// блобы через awg-tools
+const (
+	AwgVerWG = "wg"
+	AwgVer20 = "awg2.0"
+	AwgVer30 = "awg3.0"
+	AwgVer31 = "awg3.1"
+)
+
+// AwgVersionOf - версия чипа для текста конфига ("", если не разобрать).
+func AwgVersionOf(data []byte) string {
+	cfg, err := Parse(data)
+	if err != nil {
+		return ""
+	}
+	return cfg.AwgVer()
+}
+
+// AwgVer - минимальная версия AmneziaWG для разобранного конфига.
+func (c Config) AwgVer() string {
+	p := c.AWG
+	if awgFlagOn(p.RandomTrailers) || awgFlagOn(p.DisableCookies) {
+		return AwgVer31
+	}
+	if p.AWG3() {
+		return AwgVer30
+	}
+	if p.Present() {
+		return AwgVer20
+	}
+	return AwgVerWG
+}
+
 // AwgLevelOf - уровень обфускации текста конфига ("", если не разобрать).
 func AwgLevelOf(data []byte) string {
 	cfg, err := Parse(data)

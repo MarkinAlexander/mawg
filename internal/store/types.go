@@ -282,6 +282,9 @@ type ManagedConfig struct {
 	// панель по нему выбирает кнопки скачивания (3.x - без преобразований,
 	// слово владельца: «до ВГ смысла нет»).
 	Awg string `json:"awg,omitempty"`
+	// AwgVer - минимальная версия AmneziaWG: wg | awg2.0 | awg3.0 | awg3.1
+	// (wgconf.AwgVersionOf); панель рисует её чипом у имени конфига
+	AwgVer string `json:"awgVer,omitempty"`
 }
 
 type Pool struct {
