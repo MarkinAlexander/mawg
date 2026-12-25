@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { UiBadge, UiButton, UiCheckbox, UiCard, UiHelp, UiHint, UiInput, UiSelect, type UiSelectOption, UiSwitch, UiTextarea } from '../../components/ui'
+import { UiBadge, UiButton, UiCheckbox, UiCard, UiHelp, UiHint, UiIcon, UiInput, UiSelect, type UiSelectOption, UiSwitch, UiTextarea } from '../../components/ui'
 import { useGroups } from '../../stores/groups'
 import { useConfirm } from '../../stores/confirm'
 import { useToast } from '../../stores/toast'
@@ -368,12 +368,13 @@ async function impGo(): Promise<void> {
         восстановить
       </UiButton>
       <UiButton
-        variant="danger"
+        variant="icon"
+        danger-icon
         :busy="backupBusy === 'del-' + b.name"
         tooltip="удалить копию с роутера; скачанная на ПК остаётся"
         @click="removeBackup(b)"
       >
-        удалить
+        <UiIcon name="trash" />
       </UiButton>
     </div>
   </UiCard>

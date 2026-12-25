@@ -166,16 +166,17 @@ describe('BackupsView - серверные копии', () => {
   it('удаление: confirm с именем, DELETE, строка пропала из списка', async () => {
     const { w, f } = await makeView();
     const backups = card(w, 'card-backups');
-    const del = backups.findAll('button').filter((b) => b.text() === 'удалить');
-    expect(del).toHaveLength(3);
-    await del[0].trigger('click');
+    // корзина без текста, как у прочих списков: кнопка ищется по title
+    const delBtns = () => backups.findAll('button').filter((b) => (b.attributes('title') || '').includes('удалить копию'));
+    expect(delBtns()).toHaveLength(3);
+    await delBtns()[0].trigger('click');
     await nextTick();
     expect(useConfirm().state.text).toContain('mawg-full-20261014-030303.tar.gz');
     useConfirm().cancel();
     expect(f.mock.calls.some((c) => (c[0] as string).includes('/mt/backups/'))).toBe(false);
     expect(backups.findAll('.bkline')).toHaveLength(3); // отмена ничего не удалила
 
-    await backups.findAll('button').filter((b) => b.text() === 'удалить')[0].trigger('click');
+    await delBtns()[0].trigger('click');
     await nextTick();
     useConfirm().ok();
     await vi.waitFor(() => {
