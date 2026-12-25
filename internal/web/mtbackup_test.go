@@ -491,3 +491,83 @@ func TestBackupKeepEndpoints(t *testing.T) {
 		t.Fatalf("после keep=2 копий %d, want 2", n)
 	}
 }
+
+// кейс ишью #8: перед рестором папку pools переименовали руками - рестор
+// должен сам восстановить подкаталоги и доложить конфиги, а не падать
+// "no such file or directory" на первом файле пулов
+func TestMTBackupFullRestoreAfterPoolsGone(t *testing.T) {
+	magitrickle.SetShadowStorage(nil, nil)
+	script := filepath.Join(t.TempDir(), "init-mawg")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origScript := mawgServiceScript
+	mawgServiceScript = func(bool) string { return script }
+	t.Cleanup(func() { mawgServiceScript = origScript })
+
+	mtSrv, _ := restoreMTServer(t)
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"settings": map[string]any{"webPort": 9999}})
+	if err := os.WriteFile(filepath.Join(st.Base(), "config.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	poolDir := filepath.Join(st.Base(), "pools", "proton")
+	if err := os.MkdirAll(poolDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(poolDir, "ca-1.conf"), []byte("[Interface]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fb := fake.New()
+	e := rotator.New(st, fb, magitrickle.New(mtSrv.URL))
+	srv := New(st, e, fb, magitrickle.New(mtSrv.URL), "test", nil)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	resp, err := http.Post(ts.URL+"/api/v1/mt/backup", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	entries, _ := os.ReadDir(filepath.Join(st.Base(), "backups"))
+	var full string
+	for _, en := range entries {
+		if strings.HasPrefix(en.Name(), "mawg-full-") {
+			full = en.Name()
+		}
+	}
+	if full == "" {
+		t.Fatal("mawg-full архив не появился")
+	}
+
+	// "прошлый жизнь" стёрт: pools переименована целиком, config.json
+	// переписан - рестор должен вернуть всё из архива
+	if err := os.Rename(filepath.Join(st.Base(), "pools"), filepath.Join(st.Base(), "pools.saved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(st.Base(), "config.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err = http.Post(ts.URL+"/api/v1/mt/restore", "application/json", strings.NewReader(`{"file":"`+full+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("рестор без pools: status %d, body %s", resp.StatusCode, body)
+	}
+	got, err := os.ReadFile(filepath.Join(st.Base(), "pools", "proton", "ca-1.conf"))
+	if err != nil || string(got) != "[Interface]" {
+		t.Fatalf("конфиг пула после рестора: %s, err %v", got, err)
+	}
+	gotCfg, _ := os.ReadFile(filepath.Join(st.Base(), "config.json"))
+	if !strings.Contains(string(gotCfg), "9999") {
+		t.Fatalf("config.json после рестора: %s", gotCfg)
+	}
+}

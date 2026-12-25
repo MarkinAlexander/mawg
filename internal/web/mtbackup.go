@@ -219,6 +219,13 @@ func (s *Server) mtRestore(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, f := range files {
+			// подкаталогов может не быть (папку pools переименовали руками
+			// перед рестором) - WriteFile в несуществующий dir падал
+			// "no such file or directory", не доложив ни один конфиг
+			if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
+				writeErrCode(w, http.StatusInternalServerError, err)
+				return
+			}
 			tmp := f.path + ".mawg-restore.tmp"
 			if err := os.WriteFile(tmp, f.data, 0o600); err != nil {
 				writeErrCode(w, http.StatusInternalServerError, err)
