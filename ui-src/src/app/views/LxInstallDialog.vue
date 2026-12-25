@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { UiButton, UiDialog, UiHelp, UiHint, UiSelect, UiSwitch, type UiSelectOption } from '../../components/ui'
-import { useSystem } from '../../stores/system'
+import { installProgress, useSystem } from '../../stores/system'
 import type { SingboxSourceInfo, SystemItem } from '../../api/types'
 import { G } from '../glossary'
+import { fmtProgressLine, pctOf } from './systemLogic'
 
 // Диалог установки ядра sing-box: источник релиза на выбор (extended - наш
 // дефолт по слову владельца 2026-10-28, lx, апстрим), профиль сборки
@@ -212,7 +213,6 @@ function showResult(ok: boolean, output: string, errText: string, sourceNote: st
   <UiDialog
     v-model:open="open"
     :title="dlgTitle"
-    :busy="dlg?.phase === 'progress'"
     :locked="dlg?.phase !== 'form'"
     width="480px"
   >
@@ -268,7 +268,23 @@ function showResult(ok: boolean, output: string, errText: string, sourceNote: st
         v-else-if="dlg.phase === 'progress'"
         class="progress"
       >
-        Идёт установка: качается релиз (~30-90 МБ), проверяется контрольная сумма, прогоняется тест-запуск. Это занимает до пары минут - не закрывайте панель.
+        <div class="ptext">
+          <span class="pspin" />
+          <span>
+            Идёт установка: качается релиз (~30-90 МБ), проверяется контрольная сумма, прогоняется тест-запуск. Это занимает до пары минут - не закрывайте панель.
+          </span>
+        </div>
+        <template v-if="installProgress.total">
+          <div class="pbar">
+            <div
+              class="pbar-fill"
+              :style="{ width: pctOf(installProgress.done, installProgress.total) + '%' }"
+            />
+          </div>
+          <div class="progress-line">
+            {{ fmtProgressLine(installProgress.done, installProgress.total, installProgress.speed) }}
+          </div>
+        </template>
       </div>
       <template v-else>
         <div
@@ -336,11 +352,46 @@ function showResult(ok: boolean, output: string, errText: string, sourceNote: st
   line-height: 1.5;
 }
 .progress {
-  display: flex;
-  align-items: center;
+  display: grid;
   gap: 10px;
   font-size: 13px;
   line-height: 1.5;
+}
+.ptext {
+  color: var(--dim);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pspin {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--accent);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: lxpspin 0.7s linear infinite;
+}
+@keyframes lxpspin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.pbar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--border);
+  overflow: hidden;
+}
+.pbar-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.6s ease;
+}
+.progress-line {
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .rstitle {
   font-weight: 600;

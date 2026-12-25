@@ -81,6 +81,7 @@ describe('LxInstallDialog (мультиисточник)', () => {
       expect(post).toBeTruthy()
       expect(JSON.parse(post![1]!.body as string)).toEqual({
         id: 'singbox-lx', source: 'upstream', flavor: 'plain', backup: false, workdir: '',
+        progress: expect.any(String),
       })
     })
     await vi.waitFor(() => expect(dlg.text()).toContain('Установлено'))

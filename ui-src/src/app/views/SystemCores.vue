@@ -250,7 +250,7 @@ async function cacheAct(mode: 'off' | 'tmp'): Promise<void> {
     >
       <UiButton
         variant="primary"
-        :busy="busyId === c.id"
+        :disabled="!!busyId"
         @click="coreInstall(c)"
       >
         Установить

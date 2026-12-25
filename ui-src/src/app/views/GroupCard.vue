@@ -38,7 +38,7 @@ const {
   <div
     :data-gid="g.id"
     class="mtgroup"
-    :class="{ block: g.interface === 'blackhole', dragging: dragCtx?.scope === 'groups' && dragCtx?.id === g.id, draftmark: state.draft.groupIds?.includes(g.id) }"
+    :class="{ block: g.interface === 'blackhole', dragging: dragCtx?.scope === 'groups' && dragCtx?.id === g.id, draftmark: state.draft.groupIds?.includes(g.id), orphan: !!(g.orphan || (g.ifaceDead && g.enable)) }"
     :style="{ '--gcol': g.color || '#4a9eff' }"
     :draggable="isDragRow('groups', g.id)"
     @dragstart="onDragStart($event, 'groups', g.id)"
@@ -143,8 +143,14 @@ const {
         <UiBadge
           v-if="g.ifaceDead"
           variant="err"
-          text="интерфейс не найден"
-          tooltip="этого интерфейса нет в системе (пул удалён, чужой туннель исчез или имя вписано вручную): правила группы не работают. Перевыберите интерфейс в настройках группы"
+          :text="g.orphan ? 'сирота - выключена автоматически' : 'интерфейс не найден'"
+          tooltip="этого интерфейса нет в системе (пул удалён, чужой туннель исчез или имя вписано вручную): правила группы не работают. mawg выключает такие группы-сироты сам. Перевыберите интерфейс и включите группу"
+        />
+        <UiBadge
+          v-if="g.fallbackDead"
+          variant="warn"
+          text="запасной не найден"
+          tooltip="запасной интерфейс группы (политика на случай отказа основного) удалён: фолбэк вести некуда. Выберите другой запасной в настройках группы"
         />
         <span
           v-if="g.interfaceTitle"
@@ -453,6 +459,11 @@ const {
 </template>
 
 <style scoped>
+.mtgroup.orphan {
+  border-color: var(--err);
+  box-shadow: 0 0 0 1px var(--err) inset;
+}
+
 .mtgroup {
   border: 1px solid var(--border);
   border-left: 3px solid var(--gcol);

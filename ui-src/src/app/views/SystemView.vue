@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { UiBadge, UiButton, UiCard, UiDialog, UiHint, UiIcon, UiSelect, UiTable } from '../../components/ui'
 import { useStatus } from '../../stores/status'
 import { useGroups } from '../../stores/groups'
-import { useSystem } from '../../stores/system'
+import { installProgress, useSystem } from '../../stores/system'
 import { useConfirm } from '../../stores/confirm'
 import { useToast } from '../../stores/toast'
 import type { SystemItem } from '../../api/types'
@@ -12,7 +12,7 @@ import SystemCores from './SystemCores.vue'
 import SystemSniq from './SystemSniq.vue'
 import SystemDiag from './SystemDiag.vue'
 import SystemJournal from './SystemJournal.vue'
-import { SYSTEM_COLUMNS, busyTextOf, sourceLabel } from './systemLogic'
+import { SYSTEM_COLUMNS, busyTextOf, fmtProgressLine, pctOf, sourceLabel } from './systemLogic'
 
 // Вкладка «Система»: таблица зависимостей (проверка/установка) и рестарт
 // MT - здесь; ядра VPN с режимом движка - SystemCores, диагностика
@@ -257,7 +257,6 @@ const resultOpen = computed({
         <UiButton
           v-if="row.action"
           variant="primary"
-          :busy="busyId === row.id"
           :disabled="!!busyId"
           @click="openInstall(row)"
         >
@@ -303,8 +302,21 @@ const resultOpen = computed({
     :locked="true"
   >
     <div class="busy">
-      <span class="busy-spin" />
-      <span class="busy-text">{{ busyText }}</span>
+      <div class="busy-head">
+        <span class="busy-spin" />
+        <span class="busy-text">{{ busyText }}</span>
+      </div>
+      <template v-if="installProgress.active && installProgress.total">
+        <div class="pbar">
+          <div
+            class="pbar-fill"
+            :style="{ width: pctOf(installProgress.done, installProgress.total) + '%' }"
+          />
+        </div>
+        <div class="busy-progress">
+          {{ fmtProgressLine(installProgress.done, installProgress.total, installProgress.speed) }}
+        </div>
+      </template>
     </div>
   </UiDialog>
 
@@ -388,10 +400,30 @@ const resultOpen = computed({
   overflow: auto;
 }
 .busy {
+  display: grid;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.busy-head {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 12.5px;
+}
+.pbar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--border);
+  overflow: hidden;
+}
+.pbar-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.6s ease;
+}
+.busy-progress {
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .busy-spin {
   flex: none;

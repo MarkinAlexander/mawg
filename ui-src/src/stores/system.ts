@@ -13,6 +13,57 @@ const sniq = reactive<{ loaded: boolean; status: SniqStatus | null; releases: Sn
 
 let timer: ReturnType<typeof setInterval> | null = null;
 
+// ход установок (MT, ядра, sniq) и самообновления mawg: объём/скорость
+// для диалогов. Токен генерирует вызывающий, шлёт в payload и опрашивает
+// бекенд; установщик пишет скачанные байты
+export const installProgress = reactive({ active: false, done: 0, total: 0, speed: 0 });
+let progressStop: (() => void) | null = null;
+
+export function startProgressPoll(token: string): void {
+  stopProgressPoll();
+  installProgress.active = true;
+  installProgress.done = 0;
+  installProgress.total = 0;
+  installProgress.speed = 0;
+  let lastDone = 0;
+  let lastAt = 0;
+  const timerId = setInterval(async () => {
+    try {
+      const r = await fetch('/api/v1/system/install/progress?id=' + encodeURIComponent(token));
+      if (!r.ok) return;
+      const p = (await r.json()) as { active: boolean; done?: number; total?: number };
+      if (!p.active) return;
+      const now = Date.now();
+      if (lastAt && installProgress.done >= lastDone) {
+        const dt = (now - lastAt) / 1000;
+        if (dt > 0.2) {
+          const inst = (installProgress.done - lastDone) / dt;
+          installProgress.speed = installProgress.speed > 0 ? installProgress.speed * 0.5 + inst * 0.5 : inst;
+        }
+      } else {
+        installProgress.speed = 0;
+      }
+      if (p.done !== undefined) installProgress.done = p.done;
+      if (p.total) installProgress.total = p.total;
+      lastDone = installProgress.done;
+      lastAt = now;
+    } catch {
+      // сеть - следующий тик
+    }
+  }, 800);
+  progressStop = () => {
+    clearInterval(timerId);
+    installProgress.active = false;
+  };
+}
+
+export function stopProgressPoll(): void {
+  if (progressStop) {
+    progressStop();
+    progressStop = null;
+  }
+}
+
 export function useSystem() {
   async function refresh(): Promise<void> {
     try {
@@ -72,14 +123,21 @@ export function useSystem() {
     }
   }
   // установка компонента идёт до пары минут - raw fetch, БЕЗ 90с-таймаута
-  // api() (легаси тоже ходил сырым fetch)
+  // api() (легаси тоже ходил сырым fetch). Токен прогресса: панель
+  // опрашивает бекенд, установщик пишет скачанные байты
   async function install(payload: { id: string; flavor?: string; source?: string; backup?: boolean; replace?: boolean; workdir?: string }): Promise<InstallRes> {
-    const r = await fetch('/api/v1/system/install', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    return (await r.json()) as InstallRes;
+    const token = 'ins-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    startProgressPoll(token);
+    try {
+      const r = await fetch('/api/v1/system/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, progress: token }),
+      });
+      return (await r.json()) as InstallRes;
+    } finally {
+      stopProgressPoll();
+    }
   }
   async function setSingboxMode(mode: string): Promise<{ mode?: string; warning?: string }> {
     return api('POST', '/singbox/mode', { mode });

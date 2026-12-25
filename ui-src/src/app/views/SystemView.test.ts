@@ -258,7 +258,7 @@ describe('SystemView - карточка «Система»', () => {
     await vi.waitFor(() => {
       const post = f.mock.calls.find((c) => (c[0] as string).endsWith('/system/install'));
       expect(post).toBeTruthy();
-      expect(JSON.parse(post![1]!.body as string)).toEqual({ id: 'wg' });
+      expect(JSON.parse(post![1]!.body as string)).toEqual({ id: 'wg', progress: expect.any(String) });
     });
     await vi.waitFor(() => expect(w.text()).toContain('Установлено'));
     expect(w.text()).toContain('v9.9 · openwrt'); // платформа/версия - первой строкой
@@ -320,7 +320,7 @@ describe('SystemView - карточка «Система»', () => {
     await btn(w, 'Заменить на lx').at(-1)!.trigger('click'); // «Установить» в диалоге
     await vi.waitFor(() => {
       const post = f.mock.calls.find((c) => (c[0] as string).endsWith('/system/install'));
-      expect(JSON.parse(post![1]!.body as string)).toEqual({ id: 'singbox-lx', source: 'extended', flavor: 'upx', backup: true, workdir: '' });
+      expect(JSON.parse(post![1]!.body as string)).toEqual({ id: 'singbox-lx', source: 'extended', flavor: 'upx', backup: true, workdir: '', progress: expect.any(String) });
     });
     // форма гаснет, показывается прогресс установки
     await vi.waitFor(() => expect(w.text()).toContain('Идёт установка'));
@@ -481,7 +481,7 @@ describe('SystemView - Ядра VPN (mihomo)', () => {
       const post = f.mock.calls.find(
         (c) => (c[0] as string).endsWith('/system/install') && String(c[1]?.body).includes('"mihomo"'));
       expect(post).toBeTruthy();
-      expect(JSON.parse(String(post![1]!.body))).toEqual({ id: 'mihomo' });
+      expect(JSON.parse(String(post![1]!.body))).toEqual({ id: 'mihomo', progress: expect.any(String) });
     });
     // прогресс установки держит диалог занятым
     await vi.waitFor(() => expect(w.text()).toContain('Идёт установка'));
@@ -534,7 +534,7 @@ describe('SystemView - mihomo в таблице зависимостей', () =>
     await vi.waitFor(() => {
       const post = f.mock.calls.find((c) => (c[0] as string).endsWith('/system/install') && c[1]?.method === 'POST');
       expect(post).toBeTruthy();
-      expect(JSON.parse(post![1]!.body as string)).toEqual({ id: 'mihomo', replace: true });
+      expect(JSON.parse(post![1]!.body as string)).toEqual({ id: 'mihomo', replace: true, progress: expect.any(String) });
     });
     await vi.waitFor(() => expect(w.text()).toContain('Установлено'));
     w.unmount();

@@ -3,9 +3,11 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { UiButton, UiDialog } from '../components/ui'
 import { api } from '../api/client'
 import { useConfirm } from '../stores/confirm'
-import { useSystem } from '../stores/system'
+import { installProgress, startProgressPoll, stopProgressPoll, useSystem } from '../stores/system'
 import { useToast } from '../stores/toast'
 import { startUpdateWait } from './updateFlow'
+import { fmtProgressLine, pctOf } from './views/systemLogic'
+import { watch } from 'vue'
 
 // Бейдж «обновиться до X» в шапке (легаси #updBadge): проверка обновления
 // один раз при старте (checkUpdates(false) - тихо), клик - подтверждение,
@@ -21,7 +23,18 @@ const wait = ref<ReturnType<typeof startUpdateWait> | null>(null);
 onMounted(() => {
   void checkUpdate().catch(() => {});
 });
-onBeforeUnmount(() => wait.value?.stop());
+onBeforeUnmount(() => {
+  wait.value?.stop();
+  stopProgressPoll();
+});
+// обновление не дождалось (failed) - опрос прогресса больше не нужен;
+// при успехе страница перезагружается и опрос умирает сам
+watch(
+  () => wait.value?.state.phase,
+  (ph) => {
+    if (ph === 'failed') stopProgressPoll();
+  },
+);
 
 const waiting = () => wait.value?.state.phase === 'wait';
 
@@ -36,7 +49,10 @@ async function onClick() {
   if (!ok) return;
   starting.value = true;
   try {
-    await api('POST', '/system/update/run');
+    const started = await api<{ ok?: string; progress?: string }>('POST', '/system/update/run');
+    // ход скачивания бинаря: бекенд возвращает токен, панель опрашивает
+    // объём/скорость, пока установка идёт в фоне
+    if (started.progress) startProgressPoll(started.progress);
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
     starting.value = false;
@@ -73,6 +89,17 @@ async function onClick() {
       />
       <span class="uwait-text">{{ wait?.state.text }}</span>
       <span class="uwait-sec">{{ wait?.state.seconds }} с</span>
+      <template v-if="installProgress.active && installProgress.total">
+        <div class="pbar">
+          <div
+            class="pbar-fill"
+            :style="{ width: pctOf(installProgress.done, installProgress.total) + '%' }"
+          />
+        </div>
+        <div class="uwait-progress">
+          {{ fmtProgressLine(installProgress.done, installProgress.total, installProgress.speed) }}
+        </div>
+      </template>
     </div>
     <template #footer>
       <UiButton
@@ -86,6 +113,24 @@ async function onClick() {
 </template>
 
 <style scoped>
+.uwait-progress {
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pbar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--border);
+  overflow: hidden;
+  flex-basis: 100%;
+}
+.pbar-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.6s ease;
+}
+
 /* легаси-стиль #updBadge: цвета --ok поверх глобального .badge;
    имя .updbadge не пересекается с легаси (GOTCHAS) */
 .updbadge {
@@ -101,6 +146,7 @@ async function onClick() {
   align-items: center;
   gap: 10px;
   font-size: 12.5px;
+  flex-wrap: wrap;
 }
 .uwait-spin {
   flex: none;

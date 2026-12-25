@@ -105,6 +105,29 @@ export function busyTextOf(busyId: string): string {
   return 'Идёт установка. Это может занять до пары минут - не закрывайте панель.';
 }
 
+// байты по-человечески для строки прогресса установок и самообновления
+export function fmtBytes(n: number): string {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' МБ';
+  if (n >= 1024) return Math.round(n / 1024) + ' КБ';
+  return Math.round(n) + ' Б';
+}
+
+// процент хода скачивания для ширины бара
+export function pctOf(done: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.min(100, Math.round((done / total) * 100));
+}
+
+// строка хода скачивания: сколько из скольки, скорость и процент;
+// speed - сглаженная МБ/с из опроса (0 = ещё не измерили)
+export function fmtProgressLine(done: number, total: number, speed: number): string {
+  const pct = pctOf(done, total);
+  const parts = [fmtBytes(done) + ' из ' + (total > 0 ? fmtBytes(total) : '?')];
+  if (speed > 0) parts.push(fmtBytes(speed) + '/с');
+  parts.push(pct + '%');
+  return parts.join(' · ');
+}
+
 // бейдж состояния демона sniq (126-док)
 export function sniqStateBadge(s: { installed: boolean; healthy: boolean; running?: boolean }): { text: string; variant: 'ok' | 'err' | 'warn' | 'muted' } {
   if (!s.installed) return { text: 'не установлен', variant: 'muted' };
