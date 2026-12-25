@@ -108,8 +108,8 @@ describe('PoolConfigsSection - просмотр конфига', () => {
 describe('PoolConfigsSection - скачивание по уровню обфускации', () => {
   it('3.x: WG снимает поля (?variant=plain) с честной подсказкой, AWG как есть; голому - только WG', () => {
     const p3 = { ...pool, configs: [
-      { file: 'warpv1.conf', original: 'WARPv1_19', endpoint: '198.51.100.1:1', enabled: true, awg: 'awg3' },
-      { file: 'plain.conf', original: 'plain', endpoint: '198.51.100.2:2', enabled: true, awg: 'plain' },
+      { file: 'warpv1.conf', original: 'WARPv1_19', endpoint: '198.51.100.1:1', enabled: true, awg: 'awg3', awgVer: 'awg3.1' },
+      { file: 'plain.conf', original: 'plain', endpoint: '198.51.100.2:2', enabled: true, awg: 'plain', awgVer: 'wg' },
     ] } as unknown as PoolView;
     useStatus().state.data = {
       version: 'v', platform: 'openwrt', backendName: 'openwrt', authEnabled: false,
@@ -125,6 +125,10 @@ describe('PoolConfigsSection - скачивание по уровню обфус
     expect(awg3.attributes('title')).toContain('3.x уже в конфиге');
     expect(wgPlain.attributes('href')).not.toContain('variant');
     expect(wgPlain.attributes('title')).toContain('как есть');
+    // чип версии у имени: awg3.1 жёлтым, wg не чипуем
+    const badges = w.findAll('.cfgmain .uibadge').map((b) => b.text());
+    expect(badges).toContain('awg3.1');
+    expect(badges).not.toContain('wg');
     w.unmount();
   });
 });

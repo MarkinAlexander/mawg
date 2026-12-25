@@ -358,6 +358,7 @@ export interface ConfigView {
   coolForSec?: number
   conflict?: string
   awg?: string // plain | awg2 | awg3 - какие кнопки скачивания показывать
+  awgVer?: string // wg | awg2.0 | awg3.0 | awg3.1 - жёлтый чип у имени конфига
   addresses?: string[] // локальные v4+v6 конфига: перенумерация мультипула (120-док)
 }
 

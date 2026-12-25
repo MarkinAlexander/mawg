@@ -325,6 +325,14 @@ async function copyConfig(): Promise<void> {
         </label>
         <span class="cfgmain">
           <span class="cfgname">{{ c.original }}</span>
+          <!-- версия обфускации чипом: какой клиент нужен этому зоопарку
+               полей (wg не чипуем, чистый WireGuard и так очевиден) -->
+          <UiBadge
+            v-if="c.awgVer && c.awgVer !== 'wg'"
+            :text="c.awgVer"
+            variant="warn"
+            tooltip="минимальная версия AmneziaWG, которая поднимет этот конфиг: 2.0 - Jc/S/H/I-поля, 3.0 - HP-ключ и таймеры handshake, 3.1 - ещё и флаги randomTrailers/disableCookies"
+          />
           <UiBadge
             v-if="c.file === pool.activeFile"
             text="активен"
