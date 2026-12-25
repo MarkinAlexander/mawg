@@ -33,14 +33,17 @@ afterEach(() => {
 })
 
 describe('LoginDialog (Ф5 авторизация)', () => {
-  it('открытый диалог: форма логина+пароля, залочен (cancel не закрывает)', async () => {
+  it('открытый диалог: форма логина+пароля, логин предзаполнен admin, залочен (cancel не закрывает)', async () => {
     const w = mountDlg()
     await nextTick()
     const dlg = w.find('dialog')
     expect(dlg.exists()).toBe(true)
     expect(dlg.attributes('open')).toBeDefined()
     expect(w.text()).toContain('Вход в панель')
-    expect(w.findAll('input')).toHaveLength(2)
+    const inputs = w.findAll('input')
+    expect(inputs).toHaveLength(2)
+    expect((inputs[0].element as HTMLInputElement).value).toBe('admin')
+    expect((inputs[1].element as HTMLInputElement).value).toBe('')
     expect(w.text()).toContain('войти')
     // залочен: cancel (Esc) не снимает open и не эмитит update:open
     await dlg.trigger('cancel')

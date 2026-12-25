@@ -10,7 +10,9 @@ import { UiBanner, UiButton, UiDialog, UiInput } from '../components/ui'
 // всё равно никогда не разрешатся, перезагрузка поднимает панель с сессией.
 const props = defineProps<{ open: boolean }>()
 
-const login = ref('')
+// дефолт auth-модуля - admin (свой логин пишется в cred-файл): поле
+// остаётся редактируемым, но в типовом случае вводят только пароль
+const login = ref('admin')
 const pass = ref('')
 const err = ref('')
 const busy = ref(false)
