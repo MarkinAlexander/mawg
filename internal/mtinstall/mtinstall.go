@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mawg/internal/ghdl"
 )
 
 const (
@@ -66,6 +67,10 @@ type Options struct {
 	Run     func(argv0 string, args ...string) ([]byte, error)
 	TmpDir  string
 	MinSize int64
+
+	// Progress - ход скачивания пакета для панели (байт скачано/всего);
+	// работает только с дефолтным Fetch
+	Progress func(done, total int64)
 
 	// LocalPackage - путь к УЖЕ скачанному .ipk/.apk (ручная загрузка
 	// через панель без GitHub, 112-док 4.1): дискавери и скачивание
@@ -263,7 +268,9 @@ func Install(ctx context.Context, opts Options) (Result, error) {
 	}
 	fetch := opts.Fetch
 	if fetch == nil {
-		fetch = fetchTo
+		fetch = func(ctx context.Context, url, dest string) (int64, error) {
+			return ghdl.FetchTo(ctx, url, dest, opts.Progress)
+		}
 	}
 	run := opts.Run
 	if run == nil {
@@ -715,36 +722,6 @@ func probeIptablesSave(run func(string, ...string) ([]byte, error), platform str
 func iptablesNdmmarkBroken(out string) bool {
 	s := strings.ToLower(out)
 	return strings.Contains(s, "ndmmark") || strings.Contains(s, "can't find library")
-}
-
-// fetchTo - скачивание в файл (http/https, редиректы GitHub обрабатывает
-// сам http-клиент).
-func fetchTo(ctx context.Context, url, dest string) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, err
-	}
-	resp, err := ghClient.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("роутер не смог скачать релиз: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("github ответил %d на %s", resp.StatusCode, url)
-	}
-	f, err := os.Create(dest)
-	if err != nil {
-		return 0, err
-	}
-	n, err := io.Copy(f, resp.Body)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(dest)
-		return 0, err
-	}
-	return n, nil
 }
 
 func firstLine(s string) string {

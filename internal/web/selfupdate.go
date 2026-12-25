@@ -216,12 +216,18 @@ func (s *Server) updateRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.LogEvent("system", "update", "запуск обновления до "+info.Latest)
+	// токен хода скачивания: панель опрашивает progress?id=, пока Update
+	// бежит в фоне (бинарь качается с прогрессом внутри selfupdate.Run)
+	token := fmt.Sprintf("upd-%d", time.Now().UnixNano())
+	s.installProgress.start(token)
 	go func() {
-		if err := selfupdate.Run(context.Background()); err != nil {
+		defer s.installProgress.finish(token)
+		cb := func(done, total int64) { s.installProgress.update(token, done, total) }
+		if err := selfupdate.Run(context.Background(), cb); err != nil {
 			s.store.LogEvent("system", "update", "обновление не удалось: "+err.Error())
 		}
 	}()
-	writeJSON(w, http.StatusOK, map[string]string{"ok": "started", "to": info.Latest})
+	writeJSON(w, http.StatusOK, map[string]string{"ok": "started", "to": info.Latest, "progress": token})
 }
 
 // restartPanel - рестарт в отложенной горутине (ответ уходит раньше);

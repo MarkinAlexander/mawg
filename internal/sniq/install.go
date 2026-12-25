@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"mawg/internal/ghdl"
 	"mawg/internal/platform"
 )
 
@@ -85,31 +85,6 @@ var runCmd RunFn = func(argv0 string, args ...string) ([]byte, error) {
 
 // FetchFn - скачивание в файл (подменяется в тестах).
 type FetchFn func(ctx context.Context, url, dest string) (int64, error)
-
-var fetchTo FetchFn = func(ctx context.Context, url, dest string) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("скачивание %s: HTTP %d", url, resp.StatusCode)
-	}
-	f, err := os.Create(dest)
-	if err != nil {
-		return 0, err
-	}
-	n, err := io.Copy(f, resp.Body)
-	cerr := f.Close()
-	if err != nil {
-		return n, err
-	}
-	return n, cerr
-}
 
 // BinVersion - версия бинаря на диске (тест-запуск).
 func BinVersion(bin string, run RunFn) (string, error) {
@@ -227,6 +202,10 @@ type InstallOptions struct {
 	Archive []byte
 	Token   string // вписать при первичной записи конфига
 
+	// Progress - ход скачивания релиза для панели (байт скачано/всего);
+	// работает только с дефолтным Fetch
+	Progress func(done, total int64)
+
 	// подмены для тестов
 	Fetch FetchFn
 	Run   RunFn
@@ -247,7 +226,7 @@ func (o InstallOptions) fetch(ctx context.Context, url, dest string) (int64, err
 	if o.Fetch != nil {
 		return o.Fetch(ctx, url, dest)
 	}
-	return fetchTo(ctx, url, dest)
+	return ghdl.FetchTo(ctx, url, dest, o.Progress)
 }
 
 func (o InstallOptions) run(argv0 string, args ...string) ([]byte, error) {

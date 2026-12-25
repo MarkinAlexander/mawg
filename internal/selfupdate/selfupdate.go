@@ -2,6 +2,8 @@ package selfupdate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +12,9 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"mawg/internal/ghdl"
+	"mawg/internal/singbox"
 )
 
 const (
@@ -204,8 +209,12 @@ func Check(ctx context.Context, current string) CheckInfo {
 	}
 }
 
-// Run ставит обновление через install.sh релиза (sha256 проверяется им).
-func Run(ctx context.Context) error {
+// Run ставит обновление через install.sh релиза. Бинарь качаем сами: с
+// прогрессом для панели и проверкой sha256, установщику отдаём готовый
+// файл (MAWG_BINARY) - свой download он в этом случае пропускает.
+// Предзагрузка best effort: не вышел тег, архитектура или сумма - не
+// беда, install.sh скачает сам, как раньше, только без прогресса.
+func Run(ctx context.Context, onProgress func(done, total int64)) error {
 	// -u = режим обновления: без opkg/apk update и проверки пакетов, только
 	// скачивание бинаря существующим curl/wget. Инсталляционный путь гонял
 	// pkg update на каждый mawg update - на медленных зеркалах это минуты.
@@ -231,7 +240,90 @@ func Run(ctx context.Context) error {
 	}
 	f.Close()
 	cmd := exec.CommandContext(ctx, "sh", tmp, "-u")
+	if pre := preDownload(ctx, onProgress); pre != "" {
+		defer os.Remove(pre)
+		cmd.Env = append(os.Environ(), "MAWG_BINARY="+pre)
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+// preDownload - бинарь нового релиза в tmp с прогрессом и проверкой
+// sha256; пустая строка - не вышло, установщик скачает сам
+func preDownload(ctx context.Context, onProgress func(done, total int64)) string {
+	rel, err := Latest(ctx)
+	if err != nil {
+		return ""
+	}
+	asset, err := AssetForSelf()
+	if err != nil {
+		return ""
+	}
+	base := "https://github.com/" + Repo + "/releases/download/" + rel.Tag
+	f, err := os.CreateTemp("", "mawg-update-*")
+	if err != nil {
+		return ""
+	}
+	p := f.Name()
+	f.Close()
+	if _, err := ghdl.FetchTo(ctx, base+"/"+asset, p, onProgress); err != nil {
+		os.Remove(p)
+		return ""
+	}
+	if !sumMatches(ctx, base+"/sha256sum.txt", asset, p) {
+		os.Remove(p)
+		return ""
+	}
+	return p
+}
+
+// sumMatches - sha256 файла против строки ассета в sha256sum.txt релиза.
+// Недоступный файл сумм не блокирует обновление (install.sh в том же
+// случае предупреждает и продолжает), расхождение - блокирует.
+func sumMatches(ctx context.Context, sumURL, asset, path string) bool {
+	tmp := path + ".sha256"
+	if _, err := ghdl.FetchTo(ctx, sumURL, tmp, nil); err != nil {
+		os.Remove(tmp)
+		return true
+	}
+	defer os.Remove(tmp)
+	data, err := os.ReadFile(tmp)
+	if err != nil {
+		return true
+	}
+	want := ""
+	for _, ln := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(ln)
+		if len(fields) == 2 && fields[1] == asset {
+			want = fields[0]
+		}
+	}
+	if want == "" {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	return hex.EncodeToString(h.Sum(nil)) == want
+}
+
+// AssetForSelf - имя релизного ассета под архитектуру этого роутера
+// (mawg-linux-<suffix>); детект тот же, что у панели и CI.
+func AssetForSelf() (string, error) {
+	a, _, err := singbox.DetectLxArch()
+	if err != nil {
+		return "", err
+	}
+	s := AssetSuffix(a)
+	if s == "" {
+		return "", fmt.Errorf("неизвестная архитектура %s", a)
+	}
+	return "mawg-linux-" + s, nil
 }

@@ -26,7 +26,7 @@ func (s *Server) installMagitrickle(w http.ResponseWriter, r *http.Request) {
 	s.store.LogEvent("system", "mtinstall", "установка MagiTrickle из релиза форка "+mtinstall.Repo)
 	ctx, cancel := context.WithTimeout(r.Context(), 290*time.Second)
 	defer cancel()
-	res, err := mtInstall(ctx, mtinstall.Options{Platform: s.backend.Name()})
+	res, err := mtInstall(ctx, mtinstall.Options{Platform: s.backend.Name(), Progress: s.progressFromCtx(ctx)})
 	if err != nil {
 		s.store.LogEvent("system", "mtinstall", "установка не удалась: "+err.Error())
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "output": res.Log})

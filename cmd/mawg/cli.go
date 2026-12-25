@@ -133,12 +133,33 @@ func cmdUpdate() int {
 		return 0
 	}
 	fmt.Println("скачиваю и устанавливаю (install.sh с проверкой sha256)...")
-	if err := selfupdate.Run(context.Background()); err != nil {
+	last := time.Time{}
+	err := selfupdate.Run(context.Background(), func(done, total int64) {
+		if total <= 0 || time.Since(last) < time.Second {
+			return
+		}
+		last = time.Now()
+		fmt.Printf("\rскачано %s из %s (%d%%)   ", humanBytes(done), humanBytes(total), done*100/total)
+	})
+	if err != nil {
+		fmt.Println()
 		fmt.Println("обновление не удалось:", err)
 		return 1
 	}
-	fmt.Println("готово")
+	fmt.Println("\rготово                                        ")
 	return 0
+}
+
+// humanBytes - байты по-человечески для строки прогресса обновления
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f МБ", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%d КБ", n/(1<<10))
+	default:
+		return fmt.Sprintf("%d Б", n)
+	}
 }
 
 func cmdAuth(dir, action string) int {

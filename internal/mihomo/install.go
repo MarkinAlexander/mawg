@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,13 +15,14 @@ import (
 	"syscall"
 	"time"
 
+	"mawg/internal/ghdl"
 	"mawg/internal/platform"
 	"mawg/internal/singbox"
 )
 
 const (
 	MarkerName = ".installed-by-mawg"
-	minBinSize = 4 << 20  // sanity размера gz-ассета
+	minBinSize = 4 << 20     // sanity размера gz-ассета
 	foreignExt = ".pre-mawg" // бэкап чужого бинаря при замене
 )
 
@@ -52,10 +52,13 @@ type InstallOptions struct {
 	DropForeignBackup bool
 
 	// подмены для тестов
-	Arch     string
+	Arch string
 	// Workdir - куда качать и распаковывать: "" (авто) | "disk" (всегда
 	// ПЗУ/флешка, не трогая оперативную память) - как у sing-box
 	Workdir string
+	// Progress - ход скачивания релиза для панели (байт скачано/всего);
+	// работает только с дефолтным Fetch
+	Progress func(done, total int64)
 
 	Discover func(ctx context.Context) ([]Release, error)
 	Fetch    func(ctx context.Context, url, dest string) (int64, error)
@@ -151,7 +154,9 @@ func InstallCore(ctx context.Context, opts InstallOptions) (InstallResult, error
 	}
 	fetch := opts.Fetch
 	if fetch == nil {
-		fetch = fetchTo
+		fetch = func(ctx context.Context, url, dest string) (int64, error) {
+			return ghdl.FetchTo(ctx, url, dest, opts.Progress)
+		}
 	}
 	run := opts.Run
 	if run == nil {
@@ -451,33 +456,4 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	return out.Close()
-}
-
-// fetchTo - дефолтное скачивание в файл (http/https).
-func fetchTo(ctx context.Context, url, dest string) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return 0, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("github ответил %d на %s", resp.StatusCode, url)
-	}
-	f, err := os.Create(dest)
-	if err != nil {
-		return 0, err
-	}
-	n, err := io.Copy(f, resp.Body)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(dest)
-		return 0, err
-	}
-	return n, nil
 }

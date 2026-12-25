@@ -22,6 +22,7 @@ func (s *Server) installMihomoCore(w http.ResponseWriter, r *http.Request, repla
 	res, err := mihomoInstallCore(ctx, mihomo.InstallOptions{
 		Target: target, ReplaceForeign: replace,
 		DropForeignBackup: replace && !backup, Workdir: workdir,
+		Progress: s.progressFromCtx(ctx),
 	})
 	if err != nil {
 		s.store.LogEvent("system", "mihomo", "установка не удалась: "+err.Error())

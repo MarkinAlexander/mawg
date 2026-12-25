@@ -39,6 +39,7 @@ func (s *Server) installLXCore(w http.ResponseWriter, r *http.Request, flavor st
 	res, err := singbox.InstallLXCore(ctx, singbox.LXInstallOptions{
 		Flavor: flavor, Target: target, Source: source, ReplaceForeign: replace,
 		DropForeignBackup: replace && !backup, Workdir: workdir,
+		Progress: s.progressFromCtx(ctx),
 	})
 	if err != nil {
 		s.store.LogEvent("system", "lxcore", "установка не удалась: "+err.Error())

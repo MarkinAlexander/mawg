@@ -234,6 +234,7 @@ func (s *Server) postSniqInstall(w http.ResponseWriter, r *http.Request) {
 		Paths: s.sniqPaths(),
 		Asset: asset,
 		Token: token,
+		Progress: s.progressFromCtx(ctx),
 	})
 	if err != nil {
 		s.store.LogEvent("sniq", "install", "не удалась: "+err.Error())

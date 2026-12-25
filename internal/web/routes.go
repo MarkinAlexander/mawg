@@ -104,6 +104,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/magitrickle", s.getMagitrickle)
 	mux.HandleFunc("GET /api/v1/system/check", s.getSystemCheck)
 	mux.HandleFunc("POST /api/v1/system/install", s.postSystemInstall)
+	mux.HandleFunc("GET /api/v1/system/install/progress", s.getInstallProgress)
 	mux.HandleFunc("GET /api/v1/sniq/status", s.getSniqStatus)
 	mux.HandleFunc("GET /api/v1/sniq/releases", s.getSniqReleases)
 	mux.HandleFunc("PUT /api/v1/sniq/settings", s.putSniqSettings)

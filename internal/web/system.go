@@ -113,11 +113,19 @@ func (s *Server) postSystemInstall(w http.ResponseWriter, r *http.Request) {
 		// влезает в tmpfs и RAM, иначе ПЗУ/флешка) | "disk" (всегда ПЗУ -
 		// не занимать оперативную память; слово владельца 11.2026)
 		Workdir string `json:"workdir"`
+		// Progress - токен хода скачивания: панель генерирует заранее и
+		// опрашивает /system/install/progress?id= во время установки
+		Progress string `json:"progress"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
 		s.store.LogEvent("system", "install", "установка не запущена: кривой запрос")
 		writeErr(w, fmt.Errorf("не указан id компонента"))
 		return
+	}
+	if req.Progress != "" {
+		s.installProgress.start(req.Progress)
+		defer s.installProgress.finish(req.Progress)
+		r = r.WithContext(context.WithValue(r.Context(), ctxProgressToken{}, req.Progress))
 	}
 	// "auto" - синоним "" (диалог установки слал литерал; регрессия
 	// 10.3-10.5: установка lx падала «workdir: пусто (авто) или disk»)
