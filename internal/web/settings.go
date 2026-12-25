@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"mawg/internal/auth"
+	"mawg/internal/platform/keenetic"
 	"mawg/internal/store"
 )
 
@@ -167,9 +168,29 @@ func (s *Server) putServerSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needRestart": addrChanged, "allowedIps": req.AllowedIPs})
 }
 
+// rciPing - точка подмены в тестах: реальная проверка ходит в ndm
+var rciPing = func(b *keenetic.Backend) error { return b.RciPing() }
+
 func (s *Server) getRCIToken(w http.ResponseWriter, r *http.Request) {
 	// токен наружу не отдаём: это credential локального RCI Keenetic
-	writeJSON(w, http.StatusOK, map[string]bool{"configured": s.store.RCIToken() != ""})
+	var res struct {
+		Configured bool   `json:"configured"`
+		Ok         bool   `json:"ok"`
+		Checked    bool   `json:"checked"`
+		Error      string `json:"error,omitempty"`
+	}
+	res.Configured = s.store.RCIToken() != ""
+	if res.Configured {
+		if kb, ok := s.backend.(*keenetic.Backend); ok {
+			if err := rciPing(kb); err != nil {
+				res.Error = err.Error()
+			} else {
+				res.Ok = true
+			}
+			res.Checked = true
+		}
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // getSubHwid - идентификация установки для подписок с лимитом устройств

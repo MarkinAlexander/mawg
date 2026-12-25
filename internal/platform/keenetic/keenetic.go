@@ -51,10 +51,10 @@ func New() *Backend { return &Backend{} }
 // 5.2+ RCI без него отдаёт 401 (NDM-4515), заголовок X-NDMA-TKN.
 func (b *Backend) SetTokenProvider(fn func() string) { b.token = fn }
 
-func (b *Backend) rciDo(path string) ([]byte, error) {
+func (b *Backend) rciDoStatus(path string) (int, []byte, error) {
 	req, err := http.NewRequest(http.MethodGet, rciBase+path, nil)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if b.token != nil {
 		if tk := strings.TrimSpace(b.token()); tk != "" {
@@ -64,10 +64,30 @@ func (b *Backend) rciDo(path string) ([]byte, error) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	return io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, body, err
+}
+
+func (b *Backend) rciDo(path string) ([]byte, error) {
+	_, body, err := b.rciDoStatus(path)
+	return body, err
+}
+
+// RciPing - быстрая проверка доступа к локальному RCI: с прошивки 5.2
+// без токена роутер отвечает 401 (NDM-4515). Зовётся настройками панели
+// для индикации у поля токена.
+func (b *Backend) RciPing() error {
+	code, body, err := b.rciDoStatus("/rci/show/version")
+	if err != nil {
+		return err
+	}
+	if code != http.StatusOK {
+		return fmt.Errorf("HTTP %d: %s", code, strings.TrimSpace(string(body)))
+	}
+	return nil
 }
 
 func (b *Backend) Name() string { return store.PlatformKeenetic }

@@ -363,3 +363,33 @@ func TestApplyFailsClosedWhenExistingPeerStateCannotBeRead(t *testing.T) {	serve
 		t.Fatalf("Apply attempted configuration without a readable current state: %v", commands)
 	}
 }
+
+// TestRciPing - 200 проходит, 401 с телом ndm отдаётся как ошибка
+// (прошивки 5.2+ без токена, NDM-4515)
+func TestRciPing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rci/show/version" {
+			w.WriteHeader(404)
+			return
+		}
+		if r.Header.Get("X-NDMA-TKN") == "" {
+			w.WriteHeader(401)
+			w.Write([]byte(`{"error":{"code":"4515","message":"authentication failed"}}`))
+			return
+		}
+		w.Write([]byte(`{"Version":{"release":"5.2"}}`))
+	}))
+	defer srv.Close()
+	oldBase := rciBase
+	rciBase = srv.URL
+	defer func() { rciBase = oldBase }()
+
+	b := New()
+	if err := b.RciPing(); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("ping без токена: %v, ожидали 401", err)
+	}
+	b.SetTokenProvider(func() string { return "tkn" })
+	if err := b.RciPing(); err != nil {
+		t.Fatalf("ping с токеном: %v", err)
+	}
+}
