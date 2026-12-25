@@ -345,6 +345,7 @@ func main() {
 	go srv.SubUpdateLoop(ctx)
 	go srv.EngineConfigRotateLoop(ctx)
 	go srv.MtGroupOrderLoop(ctx)
+	go srv.OrphanSweepLoop(ctx)
 	go func() {
 		<-ctx.Done()
 		httpServer.Close()

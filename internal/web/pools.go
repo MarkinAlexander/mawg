@@ -416,6 +416,9 @@ func (s *Server) deletePool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// пул ушёл - его устройство могло исчезнуть: сразу прогоняем свип
+	// сирот, не дожидаясь минутного цикла
+	s.orphanSweep()
 	if wasEngine {
 		if _, err := s.applyEngine(); err != nil {
 			s.store.LogEvent(name, "applied", "движок не пересобран после удаления: "+err.Error())

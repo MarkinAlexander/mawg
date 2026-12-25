@@ -18,18 +18,18 @@ import (
 var uiFS embed.FS
 
 type Server struct {
-	store      *store.Store
-	engine     *rotator.Engine
-	backend    platform.Backend
-	mt         *magitrickle.Client
-	version    string
-	auth       *auth.Auth
-	tunMu      sync.Mutex
-	mtCacheMu  sync.Mutex
-	mtCache    *mtSnapshot
+	store     *store.Store
+	engine    *rotator.Engine
+	backend   platform.Backend
+	mt        *magitrickle.Client
+	version   string
+	auth      *auth.Auth
+	tunMu     sync.Mutex
+	mtCacheMu sync.Mutex
+	mtCache   *mtSnapshot
 	// mtDraftMu - сериализация цикла «прочитать черновик - мутировать -
 	// записать» и применения черновика одним PUT (114-док).
-	mtDraftMu sync.Mutex
+	mtDraftMu  sync.Mutex
 	ifaceCache respCache
 	sysCache   respCache
 	sbSrcCache respCache // источники ядра sing-box: отдельный слот (respCache одно-тельный)
@@ -40,7 +40,7 @@ type Server struct {
 	// mawgUpPath - загруженный вручную бинарь mawg между фазами
 	// проверки и установки (selfupdate)
 	mawgUpPath string
-	IPGate  *auth.IPGate
+	IPGate     *auth.IPGate
 	// warpReg - регистратор Cloudflare WARP (генератор конфигов);
 	// nil = штатный клиент, подменяется в тестах.
 	warpReg *warp.Client
@@ -48,10 +48,13 @@ type Server struct {
 	// "сохранено, но не перезапущено" от "уже применяется"
 	BindAddr string
 	BindPort int
+	// installProgress - ход скачиваний установок (MT, ядра) и
+	// самообновления: установщики пишут, панель опрашивает по токену
+	installProgress *installProgress
 }
 
 func New(st *store.Store, e *rotator.Engine, b platform.Backend, mt *magitrickle.Client, version string, a *auth.Auth) *Server {
-	return &Server{store: st, engine: e, backend: b, mt: mt, version: version, auth: a}
+	return &Server{store: st, engine: e, backend: b, mt: mt, version: version, auth: a, installProgress: newInstallProgress()}
 }
 
 // cascSyncPool - пересборка правил каскадов, где этот пул ИСТОЧНИК
