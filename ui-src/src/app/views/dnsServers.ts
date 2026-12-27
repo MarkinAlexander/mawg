@@ -130,6 +130,18 @@ export function loopRiskOf(a: string, guard: boolean, self: string[]): boolean {
   return self.includes(host);
 }
 
+// запись в списке - страховая самолечения (dnsheal.go): адрес записи из
+// форка может приходить с портом («8.8.8.8:53»), маркер - хостом.
+// Схемные записи (tls://, https://) страховыми не бывают.
+export function isAutoUpstream(addr: string, auto: string[] | undefined): boolean {
+  if (!auto?.length) return false;
+  const t = addr.trim();
+  if (t.includes('://')) return false;
+  const idx = t.lastIndexOf(':');
+  const host = idx > 0 ? t.slice(0, idx).replace(/^\[/, '').replace(/\]$/, '') : t;
+  return auto.includes(host);
+}
+
 // адрес из редактора: пустой/кривой порт - ошибка текстом
 export function addrErr(a: string): string | null {
   const t = a.trim();

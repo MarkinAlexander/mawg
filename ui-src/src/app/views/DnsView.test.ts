@@ -240,6 +240,28 @@ describe('DnsView - резервные серверы MT (форк rev8+)', () =
     w.unmount()
   })
 
+  // маркер самолечения (dnsheal.go): авто-запись помечена «страховая»,
+  // чужие - нет; схемная запись маркером не покрывается
+  it('страховая метка только у записи из auto (хост без порта), tls:// не метится', async () => {
+    const payload: DnsUpstreamsRes = {
+      ...cascadePayload,
+      auto: ['8.8.8.8'],
+      state: {
+        ...cascadePayload.state!,
+        upstreams: [
+          ...cascadePayload.state!.upstreams,
+          { address: 'tls://dns.comss.one:853', alive: false, active: false, fails: 2, oks: 0, lastSwap: '0001-01-01T00:00:00Z' },
+        ],
+      },
+    }
+    vi.stubGlobal('fetch', apiStub(statePayload, payload))
+    const w = mount(DnsView)
+    await vi.waitFor(() => expect(w.find('#card-dns').text()).toContain('Редактировать список'))
+    const badges = w.findAll('#card-dns .uibadge')
+    expect(badges.filter((b) => b.text() === 'страховая').length).toBe(1)
+    w.unmount()
+  })
+
   it('знак вопроса [?] у «Резервных серверов» открывает подсказку с подробностями', async () => {
     vi.stubGlobal('fetch', apiStub(statePayload, cascadePayload))
     const w = mount(DnsView)

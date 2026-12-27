@@ -5,8 +5,8 @@ import { api } from '../../api/client';
 import type { DnsState, DnsUpstream, DnsUpstreamsRes } from '../../api/types';
 import {
   addrErr, editConfirmAsk, editDirtyOf, editValidOf, healthDraftOf, healthDirtyOf,
-  healthPutBody, healthTextOf, healthValidOf, loopGuardOf, loopRiskOf, swappedAt,
-  upTooltipOf, upstreamsPutBody, type HealthDraft,
+  healthPutBody, healthTextOf, healthValidOf, isAutoUpstream, loopGuardOf, loopRiskOf,
+  swappedAt, upTooltipOf, upstreamsPutBody, type HealthDraft,
 } from './dnsServers';
 import { G } from '../glossary';
 import { useToast } from '../../stores/toast';
@@ -33,6 +33,9 @@ const { confirm } = useConfirm();
 const capable = computed(() => props.cascade?.capable === true && !!props.cascade.state);
 const ups = computed(() => props.cascade?.state?.upstreams ?? []);
 const health = computed(() => props.cascade?.state?.health);
+// страховые самолечения (dnsheal.go): панель помечает, чтобы не путали
+// с записями, которые пользователь добавлял сам
+const autoUpstreams = computed(() => props.cascade?.auto ?? []);
 // зонд списка у форка живёт при health.Enabled && >=2 апстримов
 // (dnsMITMProxy/upstream.go start()) - иначе alive замораживается
 const probesFrozen = computed(() => ups.value.length < 2 || health.value?.enabled === false);
@@ -184,6 +187,12 @@ async function saveEdit(): Promise<void> {
             variant="info"
             text="работает сейчас"
             tooltip="первый доступный - запросы идут в него в первую очередь"
+          />
+          <UiBadge
+            v-if="isAutoUpstream(u.address, autoUpstreams)"
+            variant="info"
+            text="страховая"
+            tooltip="добавлена автоматически, когда список не отвечал: простой UDP без бутстрапа имён и TLS. Убрать можно - при следующем сбое вернётся."
           />
           <UiBadge
             v-if="!u.alive && probesFrozen"
