@@ -2,7 +2,9 @@ package rotator
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -110,14 +112,29 @@ func (e *Engine) monitorMagitrickle() {
 			e.healMagitrickle("monitor", time.Minute)
 			return
 		}
-		// DNS-проба через MT: клин save-пути MT (прод-Кинетик 18-19.12)
-		// убивал DNS-листенеры 3553 при живом API - LAN DNS стоял, а mawg
-		// считал MT здоровым (API-пинг проходил) и не рестартил. Теперь
-		// мёртвый DNS = нездоровый MT (heal ниже).
-		if !e.mtDNSAlive() {
+		// DNS-проба через MT: клин save-пути MT (прод-Кинетик 18-19.12,
+		// 127-док) убивал DNS-листенеры 3553 при живом API - LAN DNS стоял,
+		// а mawg считал MT здоровым (API-пинг проходил) и не рестартил.
+		// Классификация трёхслойная, как супервизор форка (dns_watch.go):
+		// мёртвые листенеры - рестарт; молчащие апстримы - рестарт
+		// бессмыслен и жёг бюджет 6/час впустую (кейс прод-Кинетика 27.12,
+		// список только из DoT/DoH), вместо рестарта - самолечение списка
+		// (dnsheal.go, слово владельца 27.12 вместо митигации 19.12
+		// «мёртвый DNS = нездоровый MT»)
+		switch st := mtDNSClassify(); st {
+		case mtDNSUpstreamsDead:
+			e.noteDnsUpstreamsDead()
+			return
+		case mtDNSListenersDead:
 			e.store.LogEvent("magitrickle", "monitor", "DNS-проба через MT не ответила - DNS-листенеры мертвы при живом API, перезапускаю демона")
 			e.healMagitrickle("monitor", time.Minute)
 			return
+		case mtDNSUDPOnly:
+			e.store.LogEvent("magitrickle", "monitor", "DNS-проба через MT не ответила - UDP-листенер мёртв при живом TCP, перезапускаю демона")
+			e.healMagitrickle("monitor", time.Minute)
+			return
+		default:
+			e.noteDnsUpstreamsOK()
 		}
 		// усечение рантайма MT при живом API (сорванный массовый PUT):
 		// панели/каскады видят «групп нет», дисковый конфиг цел. Признак
@@ -207,23 +224,108 @@ var lanDNSLookup = func(ctx context.Context, host string) ([]net.IP, error) {
 	return out, nil
 }
 
-// mtDNSAlive - DNS-проба UDP-запросом к DNS-прокси MT (127.0.0.1:3553).
-// Ответ любой длины = прокси жив; таймаут/ошибка = листенер мёртв.
-func (e *Engine) mtDNSAlive() bool {
-	q := []byte{
-		0x1a, 0x2b, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		0x01, 'a', 0x00, 0x00, 0x01, 0x00, 0x01,
+// mtDNSProxyAddr - адрес dns-proxy MT для проб монитора.
+const mtDNSProxyAddr = "127.0.0.1:3553"
+
+// mtDNSProbeQuery - минимальный DNS-запрос A/имя a (тот же, что у пробы
+// супервизора форка).
+var mtDNSProbeQuery = []byte{
+	0x1a, 0x2b, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x01, 'a', 0x00, 0x00, 0x01, 0x00, 0x01,
+}
+
+// mtDNSState - вердикт трёхслойной пробы dns-proxy MT (те же слои, что у
+// супервизора форка dns_watch.go): UDP-обмен (жив ли сервис), TCP-dial
+// (жив ли слушатель), TCP-обмен (жив ли апстрим).
+type mtDNSState int
+
+const (
+	mtDNSOK mtDNSState = iota
+	// UDP молчит и TCP-порт не отвечает - слушатели погибли
+	mtDNSListenersDead
+	// TCP-обмен идёт при молчащем UDP - мёртв именно UDP-листенер
+	mtDNSUDPOnly
+	// TCP-порт принял соединение, обмена нет - молчат апстримы
+	mtDNSUpstreamsDead
+)
+
+// Пробы вынесены в vars: тесты подменяют, как lanDNSLookup.
+var (
+	mtDNSUDPProbe    = mtUDPProbe
+	mtDNSTCPDial     = mtTCPDial
+	mtDNSTCPExchange = mtTCPExchange
+)
+
+// mtDNSClassify - короткое замыкание на первом живом слое: живой UDP
+// завершает проход без TCP-ходов.
+func mtDNSClassify() mtDNSState {
+	if mtDNSUDPProbe() {
+		return mtDNSOK
 	}
-	c, err := net.DialTimeout("udp", "127.0.0.1:3553", time.Second)
+	if !mtDNSTCPDial() {
+		return mtDNSListenersDead
+	}
+	if mtDNSTCPExchange() {
+		return mtDNSUDPOnly
+	}
+	return mtDNSUpstreamsDead
+}
+
+// mtUDPProbe - UDP-запрос к dns-proxy MT. Ответ любой длины = прокси жив
+// (даже SERVFAIL); таймаут/ошибка - слой мёртв.
+func mtUDPProbe() bool {
+	c, err := net.DialTimeout("udp", mtDNSProxyAddr, time.Second)
 	if err != nil {
 		return false
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
-	if _, err := c.Write(q); err != nil {
+	if _, err := c.Write(mtDNSProbeQuery); err != nil {
 		return false
 	}
 	buf := make([]byte, 512)
 	n, err := c.Read(buf)
 	return err == nil && n >= 12
+}
+
+// mtTCPDial - слушатель принял соединение; апстримы тут ни при чём
+// (супервизор форка: dial успешен и при мёртвых апстримах).
+func mtTCPDial() bool {
+	c, err := net.DialTimeout("tcp", mtDNSProxyAddr, 2*time.Second)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
+// mtTCPExchange - полный DNS-over-TCP обмен (2-байтовый префикс длины):
+// слушатель и апстримы живы. Отдельно от dial: молчащие апстримы видны
+// только по отсутствию ответа.
+func mtTCPExchange() bool {
+	c, err := net.DialTimeout("tcp", mtDNSProxyAddr, 2*time.Second)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+	var lenPref [2]byte
+	binary.BigEndian.PutUint16(lenPref[:], uint16(len(mtDNSProbeQuery)))
+	if _, err := c.Write(lenPref[:]); err != nil {
+		return false
+	}
+	if _, err := c.Write(mtDNSProbeQuery); err != nil {
+		return false
+	}
+	var rl [2]byte
+	if _, err := io.ReadFull(c, rl[:]); err != nil {
+		return false
+	}
+	l := binary.BigEndian.Uint16(rl[:])
+	if l < 12 || l > 512 {
+		return false
+	}
+	buf := make([]byte, l)
+	_, err = io.ReadFull(c, buf)
+	return err == nil
 }

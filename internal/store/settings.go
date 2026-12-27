@@ -630,6 +630,24 @@ func (s *Store) SetDnsSavedUpstreams(list []string) error {
 	return s.saveLocked(filepath.Join(s.base, "config.json"), s.root)
 }
 
+// DnsAutoUpstreams - страховые серверы, дописанные самолечением
+// (Settings.DnsAutoUpstreams, dnsheal.go).
+func (s *Store) DnsAutoUpstreams() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.root.Settings.DnsAutoUpstreams...)
+}
+
+func (s *Store) SetDnsAutoUpstreams(list []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if list == nil {
+		list = []string{}
+	}
+	s.root.Settings.DnsAutoUpstreams = list
+	return s.saveLocked(filepath.Join(s.base, "config.json"), s.root)
+}
+
 // DnsHosts - свой список локальных записей (Settings.DnsHosts, 115-док).
 func (s *Store) DnsHosts() []DnsHost {
 	s.mu.Lock()

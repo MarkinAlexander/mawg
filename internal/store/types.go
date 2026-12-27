@@ -580,6 +580,11 @@ type Settings struct {
 	// выключения маршрутизации DNS (жил только в конфиге форка -
 	// рестор по нему при включении).
 	DnsSavedUpstreams []string `json:"dnsSavedUpstreams,omitempty"`
+	// DnsAutoUpstreams - страховые серверы, дописанные самолечением в
+	// конец списка апстримов dns-proxy MT (dnsheal.go, слово владельца
+	// 27.12). Ручная правка списка в панели пересекает маркер с новым
+	// списком: сервер убрали руками - метка «страховая» снялась.
+	DnsAutoUpstreams []string `json:"dnsAutoUpstreams,omitempty"`
 	// DnsHosts - свой список локальных записей (115-док, слово владельца
 	// 09.11 третье): имя + IPv4 и/или IPv6; mawg применяет его в
 	// резолвер роутера (Keenetic: ip host через ndmc, OpenWrt: файл

@@ -47,7 +47,12 @@ type Engine struct {
 	mtEverAlive bool
 	mtRestarts  []time.Time // автоперезапуски за скользящий час (бюджет)
 	mtSyncAt    time.Time
-	// mtStateMu закрывает mtHealAt, mtRestarts, mtEverAlive, mtSyncAt. Раньше
+	// mtUpDeadStreak - сколько проходов монитора подряд апстримы dns-proxy
+	// MT молчат (dnsheal.go); mtUpHealAt - последняя попытка самолечения.
+	mtUpDeadStreak int
+	mtUpHealAt     time.Time
+	// mtStateMu закрывает mtHealAt, mtRestarts, mtEverAlive, mtSyncAt,
+	// mtUpDeadStreak, mtUpHealAt. Раньше
 	// их писал только основной цикл; ручные проверки из панели
 	// (CheckBundlesSoon) ходят параллельно с ним, и монитор писал одни и
 	// те же поля из двух горутин (гонка, поймана детектором на VM 20.12)

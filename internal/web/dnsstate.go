@@ -5,6 +5,7 @@ package web
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -196,7 +197,66 @@ func (s *Server) dnsUpstreams(w http.ResponseWriter, r *http.Request) {
 		"capable":       true,
 		"healthCapable": s.mtDnsHealthCapable(r.Context()),
 		"state":         st,
+		// маркер страховых самолечения (dnsheal.go): панель помечает
+		// записи, которых пользователь не добавлял
+		"auto": dnsAutoPlainHosts(s.store.DnsAutoUpstreams()),
 	})
+}
+
+// dnsAutoPlainHosts - маркер страховых в ответ панели: без портов, чтобы
+// фронту было с чем сверять адрес записи («8.8.8.8:53» из форка против
+// «8.8.8.8» в маркере).
+func dnsAutoPlainHosts(auto []string) []string {
+	out := make([]string, 0, len(auto))
+	for _, a := range auto {
+		h, _, err := net.SplitHostPort(a)
+		if err != nil {
+			h = a
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+// pruneDnsAutoUpstreams - после ручной правки списка оставить в маркере
+// только страховые, которые остались в списке (по хосту, порт игнорируем).
+func (s *Server) pruneDnsAutoUpstreams(list []string) {
+	auto := s.store.DnsAutoUpstreams()
+	if len(auto) == 0 {
+		return
+	}
+	var kept []string
+	for _, a := range auto {
+		h, _, err := net.SplitHostPort(a)
+		if err != nil {
+			h = a
+		}
+		if containsPlainUpstreamHost(list, h) {
+			kept = append(kept, a)
+		}
+	}
+	if len(kept) != len(auto) {
+		_ = s.store.SetDnsAutoUpstreams(kept)
+	}
+}
+
+// containsPlainUpstreamHost - простой UDP-апстрим с тем же хостом в
+// списке (порт 53 или пустой); схемные записи (tls://, https://) не
+// считаются: их отказ не чинится UDP-сервером по тому же имени.
+func containsPlainUpstreamHost(list []string, host string) bool {
+	for _, e := range list {
+		if strings.Contains(e, "://") {
+			continue
+		}
+		h, p, err := net.SplitHostPort(e)
+		if err != nil {
+			h, p = e, ""
+		}
+		if h == host && (p == "53" || p == "") {
+			return true
+		}
+	}
+	return false
 }
 
 // validateDnsHealthPatch - диапазоны полей политики зондов (rev14, те же
@@ -286,6 +346,11 @@ func (s *Server) dnsUpstreamsSet(w http.ResponseWriter, r *http.Request) {
 	if err := s.mtClient().SetDnsUpstreams(r.Context(), req.Upstreams, req.Health); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
+	}
+	// ручная правка списка пересекает маркер страховых: сервер убрали
+	// руками - метка «страховая» снялась (dnsheal.go)
+	if req.Upstreams != nil {
+		s.pruneDnsAutoUpstreams(req.Upstreams)
 	}
 	st, err := s.mtClient().DnsUpstreams(r.Context())
 	if err != nil {
