@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { UiBadge, UiButton, UiCard, UiDialog, UiHint, UiIcon, UiInput } from '../../components/ui';
+import { UiBadge, UiBanner, UiButton, UiCard, UiDialog, UiHint, UiIcon, UiInput } from '../../components/ui';
 import { api } from '../../api/client';
-import type { DnsHostRecord, DnsHostsRes } from '../../api/types';
+import type { DnsHostRecord, DnsHostsAppliedRes, DnsHostsMtRes, DnsHostsRes } from '../../api/types';
 import { useToast } from '../../stores/toast';
 import { useConfirm } from '../../stores/confirm';
+import { mtBadgeFor, mtConflictText, mtDiffSummary } from './dnsLogic';
 
 // Карточка «Локальные записи» (115-док, слово владельца 09.11 третье +
 // упрощение 10.11: «просто оставить инфу по доменам и адресам» - пробы
@@ -36,6 +37,34 @@ onMounted(load);
 
 const isKeen = computed(() => res.value?.platform === 'keenetic');
 const v6Capable = computed(() => res.value?.v6Capable === true);
+
+// таблица статических hosts MagiTrickle: MT отвечает устройствам раньше
+// резолвера роутера, ведёт её mawg; здесь - сверка трёх источников и
+// ручная пересборка (таймер и правки записей пересобирают её сами)
+const mt = computed<DnsHostsMtRes | undefined>(() => res.value?.mt);
+const mtSummary = computed(() => mtDiffSummary(mt.value));
+const mtConflicts = computed(() => mtConflictText(mt.value));
+const mtOnlyList = computed(() => (mt.value?.capable ? mt.value.mtOnly ?? [] : []));
+// пустой text = записи в MT верны, бейджа нет
+const mtBadge = (name: string) => mtBadgeFor(mt.value, name) ?? { text: '', variant: 'warn' as const };
+const syncing = ref(false);
+
+async function syncMt(): Promise<void> {
+  if (busy.value || syncing.value) return;
+  syncing.value = true;
+  try {
+    const r = await api<{ mt: DnsHostsMtRes }>('POST', '/dns/hosts/resync');
+    push(
+      r.mt.changed
+        ? `Таблица MagiTrickle пересобрана: убрано ${r.mt.removed ?? 0}, добавлено ${r.mt.added ?? 0}`
+        : 'Таблица MagiTrickle уже актуальна',
+    );
+    await load();
+  } catch (e) {
+    push(e instanceof Error ? e.message : String(e), true);
+  }
+  syncing.value = false;
+}
 
 // свой список: локальная редакторская копия + применяется целиком
 const ownList = ref<DnsHostRecord[]>([]);
@@ -101,10 +130,13 @@ async function applyOwn(): Promise<void> {
   if (busy.value || !ownDirty.value) return;
   busy.value = true;
   try {
-    const r = await api<{ ok: boolean; own: DnsHostRecord[] }>('PUT', '/dns/hosts', { hosts: ownList.value });
-    ownList.value = r.own.map((h) => ({ ...h }));
+    const r = await api<DnsHostsAppliedRes>('PUT', '/dns/hosts', { hosts: ownList.value });
+    ownList.value = (r.own ?? []).map((h) => ({ ...h }));
     ownDirty.value = false;
-    push('Свой список применён в резолвер роутера');
+    // таблица MT пересобирается тем же запросом; её провал не отменяет
+    // применённый список - предупреждением (досинхронизирует таймер)
+    if (r.mtError) push(`Список применён в резолвер, но таблица MagiTrickle не обновлена: ${r.mtError}`, true);
+    else push('Свой список применён в резолвер роутера');
     await load();
   } catch (e) {
     push(e instanceof Error ? e.message : String(e), true);
@@ -122,8 +154,9 @@ async function saveRouterRow(): Promise<void> {
   if (busy.value || !dlgRouter.value) return;
   busy.value = true;
   try {
-    await api('POST', '/dns/hosts/router', { op: 'set', name: dlgRouterName.value, ipv4: dlgRouterIPv4.value });
+    const r = await api<DnsHostsAppliedRes>('POST', '/dns/hosts/router', { op: 'set', name: dlgRouterName.value, ipv4: dlgRouterIPv4.value });
     push(`Запись Keenetic обновлена: ${dlgRouterName.value}`);
+    if (r.mtError) push(`Таблица MagiTrickle не обновлена: ${r.mtError}`, true);
     dlgRouter.value = false;
     await load();
   } catch (e) {
@@ -141,8 +174,9 @@ async function removeRouter(e: { name: string; ipv4?: string; ipv6?: string }): 
   if (!ok) return;
   busy.value = true;
   try {
-    await api('POST', '/dns/hosts/router', { op: 'del', name: e.name, ipv4: e.ipv4 ?? '', ipv6: e.ipv6 ?? '' });
+    const r = await api<DnsHostsAppliedRes>('POST', '/dns/hosts/router', { op: 'del', name: e.name, ipv4: e.ipv4 ?? '', ipv6: e.ipv6 ?? '' });
     push(`Удалено: ${e.name}`);
+    if (r.mtError) push(`Таблица MagiTrickle не обновлена: ${r.mtError}`, true);
     await load();
   } catch (er) {
     push(er instanceof Error ? er.message : String(er), true);
@@ -164,6 +198,29 @@ async function removeRouter(e: { name: string; ipv4?: string; ipv6?: string }): 
       v-if="res && isKeen && !v6Capable"
       kind="info"
       text="Keenetic не умеет ipv6 host (в ndm такой команды нет): ipv6-половина своих записей на Keenetic не применяется - показывается честно. IPv6-записи доступны на OpenWrt."
+    />
+
+    <div
+      v-if="mtSummary"
+      class="mtline"
+    >
+      <UiBadge
+        :variant="mtSummary.variant"
+        :text="mtSummary.text"
+      />
+      <UiButton
+        v-if="mt?.capable && !mt.error"
+        :busy="busy || syncing"
+        tooltip="Пересобрать таблицу MagiTrickle из своего списка и текущих записей роутера"
+        @click="syncMt"
+      >
+        Синхронизировать MT
+      </UiButton>
+    </div>
+    <UiBanner
+      v-if="mtConflicts"
+      kind="warn"
+      :text="mtConflicts"
     />
 
     <div class="tabs">
@@ -205,6 +262,10 @@ async function removeRouter(e: { name: string; ipv4?: string; ipv6?: string }): 
             v-if="h.ipv6"
             class="addr"
           >{{ h.ipv6 }}</code>
+          <UiBadge
+            v-if="mtBadge(h.name).text"
+            v-bind="mtBadge(h.name)"
+          />
           <UiButton
             variant="icon"
             tooltip="изменить"
@@ -272,6 +333,10 @@ async function removeRouter(e: { name: string; ipv4?: string; ipv6?: string }): 
             class="addr"
           >{{ e.ipv6 }}</code>
           <UiBadge
+            v-if="mtBadge(e.name).text"
+            v-bind="mtBadge(e.name)"
+          />
+          <UiBadge
             variant="muted"
             :text="e.source === 'ndm' ? 'ip host' : (e.source === 'mawg' ? 'файл mawg' : '/etc/hosts')"
           />
@@ -294,6 +359,21 @@ async function removeRouter(e: { name: string; ipv4?: string; ipv6?: string }): 
         </span>
       </div>
     </template>
+
+    <div
+      v-if="mtOnlyList.length"
+      class="mtonly"
+    >
+      <UiHint text="Записи только в таблице MagiTrickle: ни в своём списке, ни у роутера их нет. Таблицу ведёт mawg - они уйдут при ближайшей синхронизации. Нужна запись - добавьте её в «Свои»." />
+      <div
+        v-for="p in mtOnlyList"
+        :key="p.name + p.address"
+        class="hostrow"
+      >
+        <b class="hname">{{ p.name }}</b>
+        <span><code class="addr">{{ p.address }}</code></span>
+      </div>
+    </div>
   </UiCard>
 
   <UiDialog
@@ -373,6 +453,16 @@ async function removeRouter(e: { name: string; ipv4?: string; ipv6?: string }): 
 </template>
 
 <style scoped>
+.mtline {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.mtonly {
+  margin-top: 8px;
+}
 .tabs {
   display: flex;
   gap: 8px;

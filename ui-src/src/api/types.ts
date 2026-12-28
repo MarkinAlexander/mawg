@@ -1067,11 +1067,46 @@ export interface DnsHostRecord {
   ipv6?: string
 }
 
+// mt - таблица статических hosts MagiTrickle (форк rev21+) против «свои +
+// записи роутера». MT перехватывает DNS устройств и на имена из таблицы
+// отвечает сам, раньше резолвера роутера; таблицу ведёт mawg (таймер,
+// правки записей, POST /dns/hosts/resync). capable=false - MT без rev21;
+// error - MT не ответил; synced - расхождений нет. Пустые списки
+// приходят массивами, не null. changed/removed/added - только в ответе
+// resync (сделан PUT, сколько пар убрано и добавлено).
+export interface DnsHostsMtRes {
+  capable: boolean
+  error?: string
+  synced: boolean
+  count: number
+  changed?: boolean
+  removed?: number
+  added?: number
+  // в MT, но адреса нет ни в своём списке, ни у роутера - устаревшая копия
+  stale: { name: string; address: string }[]
+  // имя в MT есть, у своего списка и роутера его нет
+  mtOnly: { name: string; address: string }[]
+  // свои/роутер, которых в MT нет
+  missing: { name: string; address: string }[]
+  // имя есть и у своих, и у роутера с разными адресами одной семьи
+  conflicts: { name: string; family: string; own: string; router: string }[]
+}
+
 export interface DnsHostsRes {
   platform: 'openwrt' | 'keenetic'
   router: DnsHostEntry[]
   own: DnsHostRecord[]
   v6Capable: boolean
+  // старый бинарь отдаёт карточку без таблицы MT
+  mt?: DnsHostsMtRes
+}
+
+// ответ PUT /dns/hosts и POST /dns/hosts/router: mtError - таблица MT не
+// обновилась (список при этом применён и сохранён)
+export interface DnsHostsAppliedRes {
+  ok: boolean
+  own?: DnsHostRecord[]
+  mtError?: string
 }
 
 export interface DnsHostProbeRes {
