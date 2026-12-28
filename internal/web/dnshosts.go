@@ -12,9 +12,16 @@ package web
 // dnsmasq (/etc/hosts не трогается, его записи только показываются и
 // удаляются по явному действию). Проба: dnsprobe.Lookup на :3553 -
 // «видна на пути устройств / не видна» - прозрачность без догадок.
+//
+// Таблицу статических hosts MT (свой список + записи роутера) ведёт mawg:
+// пересборка на таймере и после правок записей (rotator/mthosts.go), GET
+// отдаёт сверку «свои / роутер / MT», POST /dns/hosts/resync - принудительная
+// пересборка. До кейса 28.12 таблица была снимком на момент «Применить»:
+// внешние правки ip host до устройств не доходили.
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -23,7 +30,7 @@ import (
 
 	"mawg/internal/dnsmgr"
 	"mawg/internal/dnsprobe"
-	"mawg/internal/magitrickle"
+	"mawg/internal/rotator"
 	"mawg/internal/store"
 )
 
@@ -97,12 +104,35 @@ func (s *Server) dnsHostsGet(w http.ResponseWriter, r *http.Request) {
 		// ipv6 host, проверено 09.11) - панель честно показывает это
 		"v6Capable": !isKeen,
 		"mtCapable": s.mtDnsHostsCapable(r.Context()),
+		// таблица MT против «свои + роутер»: расхождение - сигнал, а не норма
+		"mt": s.mtHostsView(r, router),
 	})
+}
+
+// mtHostsView - таблица MT и сверка с «свои + роутер»; без движка - пусто.
+func (s *Server) mtHostsView(r *http.Request, router []dnsmgr.HostEntry) rotator.MtHostsStatus {
+	if s.engine == nil {
+		return rotator.MtHostsStatus{}
+	}
+	return s.engine.MtHostsStatus(r.Context(), router)
+}
+
+// mtHostsSync - пересборка таблицы MT после правки записей. Пустая строка -
+// таблица актуальна (MT без rev21 - нечего и говорить), иначе текст провала
+// для панели: в журнале он уже есть.
+func (s *Server) mtHostsSync(r *http.Request, reason string) string {
+	if s.engine == nil {
+		return ""
+	}
+	if _, err := s.engine.ResyncMtHosts(r.Context(), reason); err != nil && !errors.Is(err, rotator.ErrMtHostsUnsupported) {
+		return err.Error()
+	}
+	return ""
 }
 
 // dnsHostsSet - PUT /dns/hosts {hosts}: заменить свой список целиком и
 // применить diff в резолвер роутера (Keenetic: ndmc ip host; OpenWrt:
-// файл /etc/hosts.d/mawg + dnsmasq restart).
+// файл /etc/hosts.d/mawg + dnsmasq restart), затем пересобрать таблицу MT.
 func (s *Server) dnsHostsSet(w http.ResponseWriter, r *http.Request) {
 	run, ok := s.dnsHostsReady(w)
 	if !ok {
@@ -120,34 +150,7 @@ func (s *Server) dnsHostsSet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	// 1) записи в dns-proxy MT (rev21+): MT сам отвечает на перехвате -
-	// своё (владельца) и все записи роутера (ip host, /etc/hosts)
-	mtSynced := 0
-	if s.mtDnsHostsCapable(r.Context()) {
-		pairs := ownHostPairs(want)
-		var routerEntries []dnsmgr.HostEntry
-		if s.backend.Name() == store.PlatformKeenetic {
-			if cfg, err := dnsmgr.KeeneticRunningConfig(run); err == nil {
-				routerEntries = dnsmgr.ParseKeeneticHosts(cfg)
-			}
-		} else if collected, err := dnsmgr.CollectHostsOpenWrt(run); err == nil {
-			routerEntries = collected
-		}
-		for _, e := range routerEntries {
-			if e.IPv4 != "" {
-				pairs = append(pairs, magitrickle.DnsHostPair{Name: e.Name, Address: e.IPv4})
-			}
-			if e.IPv6 != "" {
-				pairs = append(pairs, magitrickle.DnsHostPair{Name: e.Name, Address: e.IPv6})
-			}
-		}
-		if err := s.mtClient().SetDnsHosts(r.Context(), pairs); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "MT: " + err.Error()})
-			return
-		}
-		mtSynced = len(pairs)
-	}
-	// 2) резолвер роутера (режим «Маршрутизация DNS выключена»: отвечает
+	// 1) резолвер роутера (режим «Маршрутизация DNS выключена»: отвечает
 	// он сам) - Keenetic: ip host через ndmc; OpenWrt: файл /etc/hosts.d/mawg
 	if s.backend.Name() == store.PlatformKeenetic {
 		if err := dnsmgr.ApplyKeeneticHosts(run, hostsToWant(want), hostsToWant(s.store.DnsHosts())); err != nil {
@@ -164,12 +167,50 @@ func (s *Server) dnsHostsSet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	if mtSynced > 0 {
-		s.store.LogEvent("dns", "hosts", fmt.Sprintf("свой список применён (%d шт.); в MT загружено %d записей (свои + роутер) - отвечает сам на перехвате", len(want), mtSynced))
+	// 2) записи в dns-proxy MT (rev21+): MT сам отвечает на перехвате -
+	// таблица «свои + записи роутера» уже после правки резолвера, чтобы
+	// старого адреса своего имени в ней не оставалось. Провал MT не
+	// отменяет применённое: уходит в панель и журнал, досинхронизирует таймер
+	mtErr := s.mtHostsSync(r, "применение своего списка")
+	if mtErr != "" {
+		s.store.LogEvent("dns", "hosts", fmt.Sprintf("свой список применён (%d шт.); таблица MagiTrickle не обновлена: %s", len(want), mtErr))
 	} else {
-		s.store.LogEvent("dns", "hosts", fmt.Sprintf("свой список локальных записей применён (%d шт.)", len(want)))
+		s.store.LogEvent("dns", "hosts", fmt.Sprintf("свой список применён (%d шт.)", len(want)))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "own": want, "mtSynced": mtSynced})
+	writeJSON(w, http.StatusOK, hostsApplied(want, mtErr))
+}
+
+// hostsApplied - ответ правки записей: mtError - только когда таблица MT
+// не обновилась (пустое поле панели ни к чему).
+func hostsApplied(own []store.DnsHost, mtErr string) map[string]any {
+	out := map[string]any{"ok": true}
+	if own != nil {
+		out["own"] = own
+	}
+	if mtErr != "" {
+		out["mtError"] = mtErr
+	}
+	return out
+}
+
+// dnsHostsResync - POST /dns/hosts/resync: пересобрать таблицу MT из
+// «своих + записей роутера» (кнопка «Синхронизировать MT»). Внешнему
+// скрипту при включённой авторизации панели проще флаг-файл
+// /tmp/mawg-dns-resync - домашка подхватит его за тик.
+func (s *Server) dnsHostsResync(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": rotator.ErrMtHostsUnsupported.Error()})
+		return
+	}
+	st, err := s.engine.ResyncMtHosts(r.Context(), "кнопка панели")
+	switch {
+	case errors.Is(err, rotator.ErrMtHostsUnsupported):
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": err.Error()})
+	case err != nil:
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mt": st})
+	}
 }
 
 // dnsHostsRouterSet - POST /dns/hosts/router: правка «его данных» -
@@ -239,7 +280,10 @@ func (s *Server) dnsHostsRouterSet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, fmt.Errorf("op: set|del"))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	// таблица MT - под новые записи роутера (устройства спрашивают MT
+	// раньше резолвера); провал MT - в панель и журнал
+	mtErr := s.mtHostsSync(r, "правка записи роутера")
+	writeJSON(w, http.StatusOK, hostsApplied(nil, mtErr))
 }
 
 // dnsHostsProbe - GET /dns/hosts/probe?name=X: проба записи по ДВУМ
@@ -312,21 +356,6 @@ func validateDnsHosts(list []store.DnsHost) ([]store.DnsHost, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
-}
-
-// ownHostPairs - свой список -> пары таблицы форка
-// (v4 и v6 - отдельные записи, как в hosts-файле).
-func ownHostPairs(list []store.DnsHost) []magitrickle.DnsHostPair {
-	out := make([]magitrickle.DnsHostPair, 0, len(list)*2)
-	for _, h := range list {
-		if h.IPv4 != "" {
-			out = append(out, magitrickle.DnsHostPair{Name: h.Name, Address: h.IPv4})
-		}
-		if h.IPv6 != "" {
-			out = append(out, magitrickle.DnsHostPair{Name: h.Name, Address: h.IPv6})
-		}
-	}
-	return out
 }
 
 // hostsToWant - стор -> параметры применения.

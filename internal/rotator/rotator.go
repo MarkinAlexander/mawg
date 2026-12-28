@@ -74,6 +74,10 @@ type Engine struct {
 	ipv6RoutesAt time.Time
 	ipv6RoutesOK bool
 
+	// mtHosts - состояние синхронизации таблицы статических hosts MT
+	// (mthosts.go)
+	mtHosts mtHostsState
+
 	casc   *cascade.Manager
 	sniqW  *sniqWorker
 	tgMu   sync.Mutex

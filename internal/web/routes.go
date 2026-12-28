@@ -39,6 +39,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/dns/zones/{id}/probe", s.postDnsZonesProbe)
 	mux.HandleFunc("GET /api/v1/dns/hosts", s.dnsHostsGet)
 	mux.HandleFunc("PUT /api/v1/dns/hosts", s.dnsHostsSet)
+	mux.HandleFunc("POST /api/v1/dns/hosts/resync", s.dnsHostsResync)
 	mux.HandleFunc("POST /api/v1/dns/hosts/router", s.dnsHostsRouterSet)
 	mux.HandleFunc("GET /api/v1/dns/hosts/probe", s.dnsHostsProbe)
 	mux.HandleFunc("GET /api/v1/mt/loglevel", s.mtLogLevelGet)

@@ -40,26 +40,51 @@ func httpGetJSON(t *testing.T, url string) map[string]any {
 	return m
 }
 
-// fakeMTAPI - синтетический форк MT: апстримы/зоны держит в памяти
-// (PUT горячо применяет, как настоящий форк), версию отдаёт rev19.
+// fakeMTAPI - синтетический форк MT: апстримы/зоны/статические hosts
+// держит в памяти (PUT горячо применяет, как настоящий форк), версию
+// отдаёт rev19 (ver меняет тест на rev21+).
 type fakeMTAPI struct {
-	mu         sync.Mutex
-	ups        []string
-	zones      int
-	upPuts     int
-	zonePuts   []int // len таблицы на каждый PUT
-	routerDead bool  // health-проба 127.0.0.1:53 валится (петля)
+	mu          sync.Mutex
+	ups         []string
+	zones       int
+	upPuts      int
+	zonePuts    []int // len таблицы на каждый PUT
+	routerDead  bool  // health-проба 127.0.0.1:53 валится (петля)
+	ver         string
+	hosts       []magitrickle.DnsHostPair
+	hostPuts    int
+	hostPutFail bool // PUT таблицы отвергается (как «записей больше 512»)
 }
 
 func (f *fakeMTAPI) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		ver := f.ver
+		if ver == "" {
+			ver = "0.8.2-rev19-mawg-dev"
+		}
 		switch {
 		case r.URL.Path == "/api/v1/version":
-			json.NewEncoder(w).Encode(map[string]string{"version": "0.8.2-rev19-mawg-dev"})
+			json.NewEncoder(w).Encode(map[string]string{"version": ver})
 		case r.URL.Path == "/api/v1/groups":
 			json.NewEncoder(w).Encode(map[string]any{"groups": []map[string]any{}})
+		case r.URL.Path == "/api/v1/dns/hosts" && r.Method == http.MethodGet:
+			json.NewEncoder(w).Encode(magitrickle.DnsHostsState{Available: true, Hosts: f.hosts})
+		case r.URL.Path == "/api/v1/dns/hosts" && r.Method == http.MethodPut:
+			if f.hostPutFail {
+				w.WriteHeader(400)
+				json.NewEncoder(w).Encode(map[string]string{"error": "записей больше 512"})
+				return
+			}
+			var req struct {
+				Hosts []magitrickle.DnsHostPair `json:"hosts"`
+			}
+			json.NewDecoder(r.Body).Decode(&req)
+			f.hosts = req.Hosts
+			f.hostPuts++
+			w.WriteHeader(200)
+			json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		case r.URL.Path == "/api/v1/dns/upstreams" && r.Method == http.MethodGet:
 			type up struct {
 				Address string `json:"address"`

@@ -17,12 +17,21 @@ import (
 // с интервалом». Монитор MagiTrickle сюда не входит: он в своей горутине
 // (mtmonitor.go), заморозка домашки не должна глушить спасателя.
 func (e *Engine) runHousework() {
+	// флаг-файл внешнего скрипта - на любом тике: автор записи роутера
+	// ждёт подхвата полминуты, а не минуты
+	e.mtHostsFlag()
 	if houseworkBundles(e.tickN) {
 		e.checkBundles(true)
 		e.refreshProbedExternals()
 		return
 	}
 	e.syncCascadeHooks()
+	// таблица статических hosts MT (mthosts.go): до первой удачи и после
+	// провала - каждый политический тик, дальше - темпом пере-резолюции
+	// каскадов (300с)
+	if e.mtHostsDue() {
+		e.mtHostsSync("таймер")
+	}
 	e.checkGroupPolicies()
 	e.checkSmartCascades()
 	e.maybeRecheckGlitchy()
