@@ -632,7 +632,9 @@ func (b *Backend) ProbeDevice(device, target string) (bool, int) {
 	return true, pingRTT(string(out))
 }
 
-var sysTunnelRe = regexp.MustCompile(`^(tun|tap|wg|awg)[0-9]+$`)
+// ppp - WAN-сессии провайдера (PPPoE/PPTP): на них вешают группы Direct,
+// имя должно проходить в селекты и проверки живости
+var sysTunnelRe = regexp.MustCompile(`^(tun|tap|wg|awg|ppp)[0-9]+$`)
 
 func (b *Backend) SysTunnels() ([]platform.SlotInfo, error) {
 	return sysTunnelsImpl("/sys/class/net", run)

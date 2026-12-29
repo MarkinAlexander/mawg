@@ -899,7 +899,9 @@ func slotFromDevice(device string) string {
 	return "Wireguard" + m[1]
 }
 
-var sysTunnelRe = regexp.MustCompile(`^(tun|tap|wg|awg|nwg)[0-9]+$`)
+// ppp - WAN-сессии провайдера (PPPoE/PPTP): на них вешают группы Direct,
+// имя должно проходить в селекты и проверки живости
+var sysTunnelRe = regexp.MustCompile(`^(tun|tap|wg|awg|nwg|ppp)[0-9]+$`)
 
 func (b *Backend) SysTunnels() ([]platform.SlotInfo, error) {
 	return sysTunnelsImpl()
@@ -925,24 +927,10 @@ func sysTunnelsImpl() ([]platform.SlotInfo, error) {
 		if !sysTunnelRe.MatchString(name) && !slotRe.MatchString(strings.ToLower(name)) {
 			continue
 		}
-		linkUp := linkUpFlag(name)
+		linkUp := platform.LinkUpFlag(name)
 		out = append(out, platform.SlotInfo{Device: name, LinkUp: linkUp, Address: ifaceAddrCIDR(name)})
 	}
 	return out, nil
-}
-
-// linkUpFlag: бит IFF_UP (0x1) из /sys/class/net/<dev>/flags. Hex-значение
-// вроде 0x91 (UP|NOARP|POINTOPOINT) нельзя сравнивать префиксом - у 0x90
-// (выключенный wg) префикс тот же "0x9"; смотрим именно младший бит.
-func linkUpFlag(device string) bool {
-	flags, err := os.ReadFile("/sys/class/net/" + device + "/flags")
-	if err != nil {
-		return false
-	}
-	t := strings.TrimSpace(string(flags))
-	t = strings.TrimPrefix(strings.TrimPrefix(t, "0x"), "0X")
-	v, err := strconv.ParseUint(t, 16, 32)
-	return err == nil && v&1 == 1
 }
 
 // ifaceAddrCIDR - первый IPv4 с маской ("10.2.0.2/32").

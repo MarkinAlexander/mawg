@@ -10,11 +10,12 @@ package web
 
 import (
 	"context"
-	"os/exec"
+	"os"
 	"strings"
 	"time"
 
 	"mawg/internal/magitrickle"
+	"mawg/internal/platform"
 	"mawg/internal/store"
 )
 
@@ -22,24 +23,21 @@ import (
 // не с машины теста
 var linkStatesFn = linkStates
 
-// linkStates - состояние линков (true = UP); nil = неизвестно (хост
-// без ip(8), например dev-машина) - тогда детект отключён
+// linkStates - устройства ядра и их админ-состояние (true = поднят,
+// IFF_UP); nil = нет /sys/class/net (dev-машина) - тогда детект живых
+// линков отключён. Раньше тут был `ip -o link` и operstate: у
+// виртуальных устройств (wg/tun/ppp) operstate UNKNOWN даже когда
+// туннель возит трафик - живые nwg/ppp помечались битыми и свип
+// вырубал их группы (прод 29.12: «интерфейс не найден» при идущих
+// пробах через туннель)
 func linkStates() map[string]bool {
-	data, err := exec.Command("ip", "-o", "link", "show").CombinedOutput()
+	entries, err := os.ReadDir("/sys/class/net")
 	if err != nil {
 		return nil
 	}
-	out := map[string]bool{}
-	for _, ln := range strings.Split(string(data), "\n") {
-		f := strings.Fields(ln)
-		if len(f) < 3 {
-			continue
-		}
-		dev := strings.TrimSuffix(f[1], ":")
-		if i := strings.IndexByte(dev, '@'); i >= 0 {
-			dev = dev[:i]
-		}
-		out[dev] = strings.Contains(ln, "state UP")
+	out := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		out[e.Name()] = platform.LinkUpFlag(e.Name())
 	}
 	return out
 }
@@ -55,10 +53,12 @@ func (s *Server) poolDevices() map[string]bool {
 }
 
 // brokenIfaces - битые интерфейсы среди задействованных группами
-// (основной + запасной по политике). Битое: неизвестно системе (пул
-// удалён, туннель чужой исчез) либо реальный линк есть и он не UP.
-// Нет данных о линках (хост без ip(8)) - битым считается только
-// неизвестное системе устройство
+// (основной + запасной по политике). Битое: устройства нет в ядре
+// (пул удалён, туннель чужой исчез, ppp-сессия упала) либо линк на
+// месте, но опущен админом. Карта линков шире слотов/туннелей/пулов:
+// групповая привязка бывает и на имя мимо их списка (ppp0 у Direct).
+// Нет карты (dev-машина) - битым считается только имя мимо
+// knownDevices
 func (s *Server) brokenIfaces(groups []magitrickle.Group, policies map[string]store.GroupPolicy) map[string]bool {
 	known := s.knownDevices()
 	pools := s.poolDevices()
@@ -69,11 +69,21 @@ func (s *Server) brokenIfaces(groups []magitrickle.Group, policies map[string]st
 			if d == "" || pools[d] {
 				return // живой пул перевешивает
 			}
-			if !known[d] {
+			if d == "blackhole" {
+				return // синтетическое имя, в ядре его не бывает
+			}
+			if links == nil {
+				if !known[d] {
+					broken[d] = true
+				}
+				return
+			}
+			up, ok := links[d]
+			if !ok {
 				broken[d] = true
 				return
 			}
-			if up, ok := links[d]; ok && !up {
+			if !up {
 				broken[d] = true
 			}
 		}
@@ -129,9 +139,6 @@ func (s *Server) orphanSweep() {
 	}
 	policies := s.store.GroupPoliciesAll()
 	broken := s.brokenIfaces(groups, policies)
-	if broken == nil {
-		return
-	}
 	cascades := map[string]bool{}
 	for _, c := range s.store.Cascades() {
 		cascades[c.Group] = true

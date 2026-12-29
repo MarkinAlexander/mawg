@@ -84,3 +84,50 @@ func TestOrphanSweep(t *testing.T) {
 		}
 	}
 }
+
+// brokenIfaces верит ядру, а не списку слотов: привязка бывает на имя
+// мимо слотов/туннелей (ppp0 у Direct-группы) - пока устройство в ядре
+// и поднято, оно не битое (прод 29.12: живые nwg/ppp получали
+// «интерфейс не найден», сироты-свип вырубал их группы)
+func TestBrokenIfacesKernelDevices(t *testing.T) {
+	magitrickle.SetShadowStorage(nil, nil)
+	mtSrv, _ := restoreMTServer(t)
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := fake.New()
+	e := rotator.New(st, fb, magitrickle.New(mtSrv.URL))
+	srv := New(st, e, fb, magitrickle.New(mtSrv.URL), "test", nil)
+
+	groups := []magitrickle.Group{
+		{ID: "g-direct", Name: "Direct", Interface: "ppp0", Enable: true},
+		{ID: "g-tg", Name: "tg", Interface: "nwg2", Enable: true},
+		{ID: "g-bh", Name: "blackhole", Interface: "blackhole", Enable: true},
+		{ID: "g-ghost", Name: "призрак", Interface: "tun99", Enable: true},
+	}
+	oldLinks := linkStatesFn
+	t.Cleanup(func() { linkStatesFn = oldLinks })
+
+	cases := []struct {
+		name  string
+		links map[string]bool
+		want  []string
+	}{
+		{"живые ppp0 и nwg2", map[string]bool{"ppp0": true, "nwg2": true}, []string{"tun99"}},
+		{"nwg2 опущен админом", map[string]bool{"ppp0": true, "nwg2": false}, []string{"tun99", "nwg2"}},
+		{"карты линков нет (dev-машина)", nil, []string{"tun99", "ppp0"}},
+	}
+	for _, tc := range cases {
+		linkStatesFn = func() map[string]bool { return tc.links }
+		broken := srv.brokenIfaces(groups, nil)
+		for _, want := range tc.want {
+			if !broken[want] {
+				t.Fatalf("%s: %s не помечен битым (broken=%v)", tc.name, want, broken)
+			}
+		}
+		if len(broken) != len(tc.want) {
+			t.Fatalf("%s: broken=%v, ожидали только %v", tc.name, broken, tc.want)
+		}
+	}
+}

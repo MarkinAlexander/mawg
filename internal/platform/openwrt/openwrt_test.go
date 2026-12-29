@@ -128,7 +128,7 @@ func TestReloadNetwork(t *testing.T) {
 // системные туннели: адреса из пакетного снимка, флаг IFF_UP из flags
 func TestSysTunnelsBatchedAddresses(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"tun0", "wg9", "eth0"} {
+	for _, name := range []string{"tun0", "wg9", "eth0", "ppp0"} {
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -140,7 +140,8 @@ func TestSysTunnelsBatchedAddresses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	addrs := "9: tun0    inet 10.8.0.1/32 scope global tun0\n"
+	addrs := "9: tun0    inet 10.8.0.1/32 scope global tun0\n" +
+		"10: ppp0   inet 10.112.0.2/32 scope global ppp0\n"
 	tunnels, err := sysTunnelsImpl(dir, cannedCommand("", addrs, ""))
 	if err != nil {
 		t.Fatal(err)
@@ -149,8 +150,8 @@ func TestSysTunnelsBatchedAddresses(t *testing.T) {
 	for _, sl := range tunnels {
 		byName[sl.Device] = slotsFields{up: sl.LinkUp, addr: sl.Address}
 	}
-	if len(tunnels) != 2 {
-		t.Fatalf("туннелей %d, хочу 2 (eth0 мимо регулярки): %+v", len(tunnels), tunnels)
+	if len(tunnels) != 3 {
+		t.Fatalf("туннелей %d, хочу 3 (eth0 мимо регулярки): %+v", len(tunnels), tunnels)
 	}
 	tn := byName["tun0"]
 	if !tn.up || tn.addr != "10.8.0.1/32" {
@@ -158,6 +159,10 @@ func TestSysTunnelsBatchedAddresses(t *testing.T) {
 	}
 	if byName["wg9"].addr != "" {
 		t.Fatalf("wg9 без адреса должен остаться пустым: %+v", byName["wg9"])
+	}
+	pp := byName["ppp0"]
+	if !pp.up || pp.addr != "10.112.0.2/32" {
+		t.Fatalf("ppp0: %+v", pp)
 	}
 }
 
