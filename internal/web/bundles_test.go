@@ -184,6 +184,11 @@ func TestDeadRefFlags(t *testing.T) {
 	}
 	fb := fake.New()
 	fb.TunnelsOverride = []platform.SlotInfo{{Device: "tun9", LinkUp: true}}
+	// карта линков ядра как на роутере: tun9 есть, dead0 нет; без стаба
+	// линукс-CI возьмёт своё настоящее ядро и посчитает tun9 мёртвым
+	oldLinks := linkStatesFn
+	linkStatesFn = func() map[string]bool { return map[string]bool{"tun9": true} }
+	t.Cleanup(func() { linkStatesFn = oldLinks })
 	f := &fakeMT{version: "0.8.2-rev22", groups: []magitrickle.Group{
 		{ID: "g1", Name: "dead-iface", Interface: "dead0"},
 		{ID: "g2", Name: "alive-iface", Interface: "tun9"},
