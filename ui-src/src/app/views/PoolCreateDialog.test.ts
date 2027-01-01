@@ -31,8 +31,13 @@ const statusFor = (over: Partial<Status> = {}): Status => ({
 });
 
 async function makeDialog(routes: Record<string, unknown>, over: Partial<Status> = {}) {
-  useStatus().state.data = statusFor(over);
-  const f = stub(routes);
+  const status = statusFor(over);
+  useStatus().state.data = status;
+  // мутации пулового стора дергают refresh('/status') сразу или через
+  // setTimeout 700: без маршрута стаб ответит {} и отравит статус тесту,
+  // в чьём окне выстрелит чужой таймер от предыдущего создания пула
+  // (CI 01.01: две лжепадали с пустыми platform/nativeAWG3)
+  const f = stub({ '/status': status, ...routes });
   vi.stubGlobal('fetch', f);
   const dlg = mount(PoolCreateDialog, { props: { open: false } });
   await dlg.setProps({ open: true });
