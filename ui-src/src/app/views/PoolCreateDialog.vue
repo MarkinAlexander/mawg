@@ -59,6 +59,7 @@ watch(open, (v) => {
     cfgEngine.value = '';
     awg3Sniffed.value = false;
     awg3Files.value = 0;
+    awgSniffed.value = false;
     void loadSlots();
   }
 });
@@ -134,13 +135,21 @@ const cfgEngine = ref(''); // '' = нативный Wireguard, singbox|mihomo
 const anyEngine = computed(() => singboxAvailable.value || mihomoAvailable.value);
 const awg3Sniffed = ref(false);
 const awg3Files = ref(0);
+// любой AWG (не только 3.x): поля 2.0 нативный wireguard при применении
+// теряет - пул с ними обязан жить на proto amneziawg
+const awgSniffed = ref(false);
 // роутер поднимает AWG 3.x нативно (Кинетик 5.2+/OpenWrt awg 3.x): снифф
 // 3.x-полей не повод уводить пул в движок - нативный слот тоже честный
 // выбор (кейс amnezia_for_awg 11.2026: диалог «упорно» прятал натив)
 const nativeAWG3 = computed(() => !!status.data?.nativeAWG3);
-// AWG 3.x в дикой природе: HPKey/Paddng/Dr/Dt и хвост диапазонов;
-// 2.0-поля (jc/jmin/h1) сюда не попадают - натив их поднимает сам
-const AWG3_SNIFF_RE = /hpkey|paddng|rekeyafter|rekeytimeout|rejectafter|keepalivetimeout|maxhandshakeattempts|randomtrailers|disablecookies/i;
+// AWG 3.x в дикой природе: HPKey/Paddng/Dr/Dt и хвост диапазонов; 3.1
+// несёт ContentPadding*/таймеры-диапазоны (кейс wbr3000 12.2026: конфиг
+// WARP 3.1 без единого совпадения со старым списком); 2.0-поля
+// (jc/jmin/h1) сюда не попадают - натив их поднимает сам
+const AWG3_SNIFF_RE = /hpkey|paddng|padding|rekeyafter|rekeytimeout|rejectafter|keepalivetimeout|maxhandshakeattempts|randomtrailers|disablecookies/i;
+// 2.0: jc/jmin/jmax/s1/s2/h1-h4 (якорь на начало строки - в WG-конфигах
+// таких полей не бывает)
+const AWG2_SNIFF_RE = /^[ \t]*(jc|jmin|jmax|s1|s2|h[1-4])[ \t]*=/im;
 // Blob.text() есть не во всех средах (jsdom тестов) - FileReader-фолбэк
 function fileText(f: File): Promise<string> {
   if (typeof f.text === 'function') return f.text();
@@ -153,19 +162,28 @@ function fileText(f: File): Promise<string> {
 }
 async function sniffFiles(list: File[]): Promise<void> {
   let hits = 0;
+  let any = false;
   for (const f of list) {
     if (!/\.conf$/i.test(f.name)) continue;
     try {
       const text = await fileText(f);
       if (AWG3_SNIFF_RE.test(text)) hits++;
+      if (AWG3_SNIFF_RE.test(text) || AWG2_SNIFF_RE.test(text)) any = true;
     } catch {
       // нечитаемый файл - решит сервер при загрузке
     }
   }
   awg3Files.value = hits;
   awg3Sniffed.value = hits > 0;
+  awgSniffed.value = any;
   if (awg3Sniffed.value && anyEngine.value && !nativeAWG3.value && !cfgEngine.value) {
     cfgEngine.value = singboxAvailable.value ? 'singbox' : 'mihomo';
+  }
+  // честный протокол сразу: бэкенд при загрузке AWG-конфига всё равно
+  // переводит пул на amneziawg (слово владельца 01.01.2027), диалог
+  // не должен показывать wireguard, который эти поля потеряет
+  if (awgSniffed.value && platform.value === 'openwrt' && mode.value === 'cfg' && cfgEngine.value === '') {
+    proto.value = 'amneziawg';
   }
 }
 function setFiles(list: FileList | null): void {
@@ -179,8 +197,12 @@ const cfgCoreOptions = computed<UiSelectOption[]>(() => {
   if (mihomoAvailable.value) opts.push({ value: 'mihomo', label: 'движок mihomo (Clash.Meta)' });
   return opts;
 });
+// Блокер только там, где натив не поднимет 3.x вовсе: без движков И без
+// nativeAWG3. Прошивка с нативным 3.x (Кинетик 5.2+/awg-tools 3.x) пула
+// не лишается - иначе бэкенд-гейт пустил бы, а диалог заранее отказывал
+// (кейс wbr3000 12.2026: роутер с амнезией требовал sing-box)
 const awg3Blocked = computed(
-  () => mode.value === 'cfg' && awg3Sniffed.value && !anyEngine.value,
+  () => mode.value === 'cfg' && awg3Sniffed.value && !anyEngine.value && !nativeAWG3.value,
 );
 const router = useRouter();
 function openRouter(path: string): void {
@@ -568,6 +590,11 @@ const fallbackOptions: UiSelectOption[] = [
               : 'Обнаружены конфиги AmneziaWG 3.x (' + awg3Files + '): нативный слот их не поднимет - выбранное ядро обязательно'
             : 'пустой пул на движке: конфиги (включая AWG 3.x) можно загружать после создания'"
         />
+        <UiBanner
+          v-else-if="awg3Sniffed && nativeAWG3"
+          kind="info"
+          :text="'Обнаружены конфиги AmneziaWG 3.x (' + awg3Files + '): эта прошивка поднимает их нативным слотом, движок не нужен.'"
+        />
       </template>
       <div class="hrow">
         <UiSelect
@@ -600,6 +627,9 @@ const fallbackOptions: UiSelectOption[] = [
         v-model="proto"
         :options="protoOptions"
         label="Протокол (OpenWrt)"
+        :hint="awgSniffed
+          ? 'в конфигах есть AmneziaWG: поля AWG proto wireguard теряет - оставьте amneziawg'
+          : undefined"
       />
       <div class="hrow">
         <UiSelect
