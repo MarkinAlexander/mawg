@@ -34,19 +34,21 @@ func TestPortTaken(t *testing.T) {
 	}
 }
 
-// Статус обязан работать на битой базе (nil-deref в ServerSettings ронял
-// команду паникой - живой кейс друга владельца на OpenWrt): битый json
-// после сбоя питания = честное предупреждение, дефолтный порт, код 0.
+// Статус обязан работать на нечитаемой базе (nil-deref в ServerSettings
+// ронял команду паникой - живой кейс на OpenWrt): честное предупреждение,
+// дефолтный порт, код 0. Битый json после сбоя питания теперь самолечится
+// в store.Open, путь предупреждения остаётся на ошибках чтения диска.
 func TestCmdStatusBrokenStore(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte("{обрезанный json после сбоя питания"), 0o600); err != nil {
+	// config.json-каталог: ReadFile откажет ошибкой диска, не ErrNotExist
+	if err := os.Mkdir(filepath.Join(dir, "config.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// init-скрипт платформы в тесте не находится - exec вернёт ошибку,
 	// alive=false: валидный путь вывода предупреждения
 	code := cmdStatus("openwrt", dir, 0)
 	if code != 0 {
-		t.Fatalf("статус на битой базе должен возвращать 0, получил %d", code)
+		t.Fatalf("статус на нечитаемой базе должен возвращать 0, получил %d", code)
 	}
 }
 

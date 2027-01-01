@@ -10,31 +10,44 @@ import (
 )
 
 func Open(base string) (*Store, error) {
-	s := &Store{base: base, state: StateFile{Pools: map[string]*PoolState{}}}
+	s := &Store{base: base}
 	for _, dir := range []string{base, s.poolsDir(), s.backupDir()} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
 	}
-	if err := s.load(filepath.Join(base, "config.json"), &s.root); err != nil {
+	// загрузка во scratch-переменные: при ошибке поля стора не должны
+	// остаться полузаполненными частичным разбором битого файла
+	var root RootConfig
+	if err := s.loadRecovered(filepath.Join(base, "config.json"), &root); err != nil {
 		return nil, err
 	}
-	if err := s.load(filepath.Join(base, "state.json"), &s.state); err != nil {
+	var state StateFile
+	if err := s.loadRecovered(filepath.Join(base, "state.json"), &state); err != nil {
 		return nil, err
 	}
-	if err := s.load(filepath.Join(base, "premium.json"), &s.premium); err != nil {
+	var premium PremiumSubscription
+	if err := s.loadRecovered(filepath.Join(base, "premium.json"), &premium); err != nil {
 		return nil, errors.New("не удалось загрузить подписку Premium")
 	}
-	if err := s.load(filepath.Join(base, "free.json"), &s.free); err != nil {
+	var free FreeInstallation
+	if err := s.loadRecovered(filepath.Join(base, "free.json"), &free); err != nil {
 		return nil, errors.New("не удалось загрузить данные Amnezia Free")
 	}
-	if err := s.load(filepath.Join(base, "warp.json"), &s.warp); err != nil {
+	var warp []WarpDevice
+	if err := s.loadRecovered(filepath.Join(base, "warp.json"), &warp); err != nil {
 		return nil, errors.New("не удалось загрузить реестр WARP")
 	}
+	s.root, s.state, s.premium, s.free, s.warp = root, state, premium, free, warp
 	if s.state.Pools == nil {
 		s.state.Pools = map[string]*PoolState{}
 	}
 	s.loadEvents()
+	// заметки самолечения - поверх прочитанной истории журнала
+	for _, msg := range s.recoverLog {
+		s.LogEvent("store", "recover", msg)
+	}
+	s.recoverLog = nil
 	s.migrateBackupCompression()
 	migratedAwg := false
 	for i := range s.root.Pools {

@@ -22,6 +22,9 @@ type Store struct {
 	premium       PremiumSubscription
 	free          FreeInstallation
 	warp          []WarpDevice
+	// заметки самолечения из loadRecovered: в журнал после loadEvents -
+	// тот перезаливает память прочитанной историей
+	recoverLog []string
 }
 
 // DegradedGroups - группы, у которых политика переписала интерфейс из-за
