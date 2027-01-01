@@ -379,14 +379,18 @@ describe('PoolCreateDialog', () => {
   });
 
   it('cfg+AWG3 без движков: блокер с отсылкой в Систему, Создать не уходит', async () => {
+    const st = statusFor({ engine: undefined, engines: { singbox: { available: false }, mihomo: { available: false } } });
     const { dlg, f } = await makeDialog({
       '/slots': { slots: [{ id: 'nwg0', device: 'nwg0', description: '', linkUp: false, connected: false, managed: false }] },
-    }, { engine: undefined, engines: { singbox: { available: false }, mihomo: { available: false } } } as Partial<Status>);
+    }, st);
     const input = dlg.find('input[type=file]').element as HTMLInputElement;
     const file = new File([awg3conf], 'awg3.conf');
     Object.defineProperty(input, 'files', { value: [file] });
     await input.dispatchEvent(new Event('change'));
-    await vi.waitFor(() => expect(dlg.text()).toContain('ни sing-box, ни mihomo не установлены'));
+    await vi.waitFor(() => {
+      useStatus().state.data = st; // чужой refresh от соседнего создания пула
+      expect(dlg.text()).toContain('ни sing-box, ни mihomo не установлены');
+    });
     expect(dlg.text()).toContain('Открыть «Система -> Зависимости»');
     await dlg.find('input:not([type=file])').setValue('blocked');
     await btn(dlg, 'Создать')[0].trigger('click');
@@ -445,19 +449,27 @@ describe('PoolCreateDialog', () => {
     'Endpoint = 203.0.113.41:908',
   ].join('\n');
   it('cfg+AWG3 при nativeAWG3 без движков: блокера нет, пул создается нативно', async () => {
-    const { dlg, f } = await makeDialog({
-      '/configs': { added: 1 },
-    }, {
+    // чужой refresh от создания пула в соседнем тесте резолвится в любое
+    // окно и пишет в общий стор СВОЙ статус (ответ создан старым стабом) -
+    // держим свой статус в решающих точках (CI 01.01: два ложных падения)
+    const st = statusFor({
       platform: 'openwrt', backendName: 'openwrt', nativeAWG3: true,
       engines: { singbox: { available: false }, mihomo: { available: false } },
-    } as Partial<Status>);
+    });
+    const { dlg, f } = await makeDialog({
+      '/configs': { added: 1 },
+    }, st);
     const input = dlg.find('input[type=file]').element as HTMLInputElement;
     const file = new File([awg31conf], 'warp31.conf');
     Object.defineProperty(input, 'files', { value: [file] });
     await input.dispatchEvent(new Event('change'));
-    await vi.waitFor(() => expect(dlg.text()).toContain('поднимает их нативным слотом'));
+    await vi.waitFor(() => {
+      useStatus().state.data = st;
+      expect(dlg.text()).toContain('поднимает их нативным слотом');
+    });
     expect(dlg.text()).not.toContain('ни sing-box, ни mihomo не установлены');
     await dlg.find('input:not([type=file])').setValue('native31');
+    useStatus().state.data = st;
     await btn(dlg, 'Создать')[0].trigger('click');
     await vi.waitFor(() => {
       const post = f.mock.calls.find((c) => (c[0] as string).endsWith('/pools') && c[1]?.method === 'POST');
@@ -487,18 +499,23 @@ describe('PoolCreateDialog', () => {
       'PublicKey = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbBBB=',
       'Endpoint = 203.0.113.41:3045',
     ].join('\n');
-    const { dlg, f } = await makeDialog({
-      '/configs': { added: 1 },
-    }, {
+    const st = statusFor({
       platform: 'openwrt', backendName: 'openwrt', nativeAWG3: true,
       engines: { singbox: { available: false }, mihomo: { available: false } },
-    } as Partial<Status>);
+    });
+    const { dlg, f } = await makeDialog({
+      '/configs': { added: 1 },
+    }, st);
     const input = dlg.find('input[type=file]').element as HTMLInputElement;
     const file = new File([awg2conf], 'awg2.conf');
     Object.defineProperty(input, 'files', { value: [file] });
     await input.dispatchEvent(new Event('change'));
-    await vi.waitFor(() => expect(dlg.text()).toContain('оставьте amneziawg'));
+    await vi.waitFor(() => {
+      useStatus().state.data = st;
+      expect(dlg.text()).toContain('оставьте amneziawg');
+    });
     await dlg.find('input:not([type=file])').setValue('awg2pool');
+    useStatus().state.data = st;
     await btn(dlg, 'Создать')[0].trigger('click');
     await vi.waitFor(() => {
       const post = f.mock.calls.find((c) => (c[0] as string).endsWith('/pools') && c[1]?.method === 'POST');
@@ -518,12 +535,13 @@ describe('PoolCreateDialog', () => {
       'PublicKey = bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbBBB=',
       'Endpoint = 203.0.113.41:51820',
     ].join('\n');
-    const { dlg, f } = await makeDialog({
-      '/configs': { added: 1 },
-    }, {
+    const st = statusFor({
       platform: 'openwrt', backendName: 'openwrt', nativeAWG3: true,
       engines: { singbox: { available: false }, mihomo: { available: false } },
-    } as Partial<Status>);
+    });
+    const { dlg, f } = await makeDialog({
+      '/configs': { added: 1 },
+    }, st);
     const input = dlg.find('input[type=file]').element as HTMLInputElement;
     const file = new File([wgconf], 'plain.conf');
     Object.defineProperty(input, 'files', { value: [file] });
@@ -531,6 +549,7 @@ describe('PoolCreateDialog', () => {
     await nextTick();
     expect(dlg.text()).not.toContain('оставьте amneziawg');
     await dlg.find('input:not([type=file])').setValue('wgp');
+    useStatus().state.data = st;
     await btn(dlg, 'Создать')[0].trigger('click');
     await vi.waitFor(() => {
       const post = f.mock.calls.find((c) => (c[0] as string).endsWith('/pools') && c[1]?.method === 'POST');
